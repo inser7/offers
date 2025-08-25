@@ -1,0 +1,161 @@
+[project]
+name = "backend"
+version = "0.1.0"
+description = "Add your description here"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "geoalchemy2>=0.18.0",
+    "geojson-pydantic>=2.0.0",
+    "psycopg>=3.2.9",
+    "pydantic-ai-slim[google]>=0.4.7",
+    "pydantic>=2.11.7",
+    "pynanoid>=0.1.1",
+    "python-dotenv>=1.1.1",
+    "shapely>=2.1.1",
+    "sqlmodel>=0.0.24",
+]
+
+[build-system]
+requires = ["uv_build>=0.8.3,<0.9.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "alembic>=1.16.4",
+    "poethepoet>=0.36.0",
+    "pytest>=8.4.1",
+    "ruff>=0.12.5",
+    "sqlalchemy-utils>=0.41.2",
+]
+
+[tool.alembic]
+
+# path to migration scripts.
+# this is typically a path given in POSIX (e.g. forward slashes)
+# format, relative to the token %(here)s which refers to the location of this
+# ini file
+script_location = "%(here)s/migrations"
+
+# template used to generate migration file names; The default value is %%(rev)s_%%(slug)s
+# Uncomment the line below if you want the files to be prepended wuvith date and time
+# see https://alembic.sqlalchemy.org/en/latest/tutorial.html#editing-the-ini-file
+# for all available tokens
+# file_template = "%%(year)d_%%(month).2d_%%(day).2d_%%(hour).2d%%(minute).2d-%%(rev)s_%%(slug)s"
+
+# additional paths to be prepended to sys.path. defaults to the current working directory.
+prepend_sys_path = [
+    "."
+]
+
+# timezone to use when rendering the date within the migration file
+# as well as the filename.
+# If specified, requires the python>=3.9 or backports.zoneinfo library and tzdata library.
+# Any required deps can installed by adding `alembic[tz]` to the pip requirements
+# string value is passed to ZoneInfo()
+# leave blank for localtime
+# timezone =
+
+# max length of characters to apply to the "slug" field
+# truncate_slug_length = 40
+
+# set to 'true' to run the environment during
+# the 'revision' command, regardless of autogenerate
+# revision_environment = false
+
+# set to 'true' to allow .pyc and .pyo files without
+# a source .py file to be detected as revisions in the
+# versions/ directory
+# sourceless = false
+
+# version location specification; This defaults
+# to <script_location>/versions.  When using multiple version
+# directories, initial revisions must be specified with --version-path.
+# version_locations = [
+#    "%(here)s/alembic/versions",
+#    "%(here)s/foo/bar"
+# ]
+
+
+# set to 'true' to search source files recursively
+# in each "version_locations" directory
+# new in Alembic version 1.10
+# recursive_version_locations = false
+
+# the output encoding used when revision files
+# are written from script.py.mako
+# output_encoding = "utf-8"
+
+# This section defines scripts or Python functions that are run
+# on newly generated revision scripts.  See the documentation for further
+# detail and examples
+# [[tool.alembic.post_write_hooks]]
+# format using "black" - use the console_scripts runner,
+# against the "black" entrypoint
+# name = "black"
+# type = "console_scripts"
+# entrypoint = "black"
+# options = "-l 79 REVISION_SCRIPT_FILENAME"
+#
+[[tool.alembic.post_write_hooks]]
+# lint with attempts to fix using "ruff" - use the module runner, against the "ruff" module
+name = "ruff"
+type = "module"
+module = "ruff"
+# options = "check --fix REVISION_SCRIPT_FILENAME"
+options = "format REVISION_SCRIPT_FILENAME"
+#
+# [[tool.alembic.post_write_hooks]]
+# Alternatively, use the exec runner to execute a binary found on your PATH
+# name = "ruff"
+# type = "exec"
+# executable = "ruff"
+# options = "check --fix REVISION_SCRIPT_FILENAME"
+
+[tool.poe.tasks.downgrade]
+cmd = "alembic downgrade -1"
+envfile = [".env", ".env.local"]
+
+[tool.poe.tasks.format]
+shell = "ruff format && ruff check --fix ."
+
+[tool.poe.tasks.job]
+cmd = "python -m backend.jobs.${JOB}"
+args = [{ name = "JOB", positional = true, type="string" }]
+envfile = [".env", ".env.local"]
+
+[tool.poe.tasks.makemigration]
+cmd = "alembic revision --autogenerate --message \"${MESSAGE}\""
+args = [{ name = "MESSAGE", positional = true, type="string" }]
+envfile = [".env", ".env.local"]
+
+[tool.poe.tasks.migrate]
+cmd = "alembic upgrade head"
+envfile = [".env", ".env.local"]
+
+[tool.poe.tasks.test]
+cmd = "pytest"
+envfile = [".env", ".env.local"]
+
+[tool.ruff]
+line-length = 99
+
+[tool.ruff.lint]
+extend-select = [
+    # pycodestyle
+    "E",
+    # Pyflakes
+    "F",
+    # pyupgrade
+    "UP",
+    # flake8-bugbear
+    "B",
+    # flake8-simplify
+    "SIM",
+    # isort
+    "I",
+]
+
+[tool.uv.build-backend]
+module-name = "backend"
+module-root = ""
