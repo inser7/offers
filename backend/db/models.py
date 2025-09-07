@@ -1,3 +1,4 @@
+import re
 from datetime import datetime
 from decimal import Decimal
 from typing import Annotated, Any, Self
@@ -41,6 +42,8 @@ BaseSQLModel.metadata.naming_convention = {
 BrandEnum = Enum(Brand, create_type=False)
 ChainEnum = Enum(Chain, create_type=False)
 UnitEnum = Enum(Unit, create_type=False)
+
+RE_ID_EXTERNAL = re.compile(r"^[a-z0-9_-]+$", re.IGNORECASE)
 
 
 class Model(BaseModel):
@@ -151,7 +154,7 @@ class Category(CategoryBase, table=True):
 
 class PricingBase(SQLModel):
     id: Annotated[str | None, Field(default_factory=get_id, primary_key=True)] = None
-    id_external: Annotated[str, Field(index=True)]
+    id_external: Annotated[str, Field(index=True, regex=RE_ID_EXTERNAL)]
     price: Annotated[Decimal, Field(decimal_places=2, ge=0)]
     price_original: Annotated[Decimal | None, Field(decimal_places=2, ge=0)] = None
     price_per_unit: Annotated[Decimal | None, Field(decimal_places=2, ge=0)] = None
@@ -220,7 +223,7 @@ class Pricing(PricingBase, table=True):
 
 class ProductBase(SQLModel):
     id: Annotated[str | None, Field(default_factory=get_id, primary_key=True)] = None
-    id_external: Annotated[str, Field(index=True)]
+    id_external: Annotated[str, Field(index=True, regex=r"^[a-zA-Z0-9_-]+$")]
     gtin: Annotated[
         int | None,
         Field(gt=0, lt=1_000_000_000_000_00, index=True, sa_type=BigInteger, unique=True),
@@ -261,7 +264,7 @@ class Product(ProductBase, table=True):
 
 class ShopBase(SQLModel):
     id: Annotated[str | None, Field(default_factory=get_id, primary_key=True)] = None
-    id_external: Annotated[str, Field(index=True)]
+    id_external: Annotated[str, Field(index=True, regex=RE_ID_EXTERNAL)]
     title: str
     brand: Annotated[Brand, Field(sa_type=BrandEnum)]
     locality: str

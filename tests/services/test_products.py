@@ -1,11 +1,11 @@
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from backend.constants import Chain, Unit
-from backend.db.models import Pricing, Product, Translation, TranslationItem
+from backend.db.models import MediaItem, Pricing, Product, Translation, TranslationItem
 from backend.services.pricings import pricings_save
-from backend.services.products import product_impute_get_model, products_merge
+from backend.services.products import product_impute_get_model, products_merge, products_save
 
 
 def test_impute_new_product(session, products_partial, products_imputed):
@@ -609,3 +609,59 @@ def test_merge_products_successful_merge_order_agnostic(
     assert next(p for p in merged if p.id == "1").category_id == "dairy-eggs"
     assert next(p for p in merged if p.id == "2").category_id == "bakery-bread"
     assert next(p for p in merged if p.id == "3").category_id == "beverages"
+
+
+def test_products_save_with_media_processing(session, products_partial, products_imputed):
+    """
+    Tests that products_save correctly processes media for products with media.
+    """
+    # Arrange - add media to an existing product
+    product = products_partial[0]
+    product.media = [MediaItem(url="http://example.com/test.jpg")]
+
+    imputed_product_mock = products_imputed[0]
+    imputed_product_mock.id = product.id
+
+    mock_output = MagicMock()
+    mock_output.products = [imputed_product_mock]
+
+    with (
+        patch("backend.services.products.Agent") as mock_agent_class,
+        patch("backend.services.products.media_save", new_callable=AsyncMock) as mock_media_save,
+        patch("backend.services.products.media_clean", new_callable=AsyncMock) as mock_media_clean,
+    ):
+        mock_agent_instance = MagicMock()
+        mock_agent_instance.run_sync.return_value = mock_output
+        mock_agent_class.return_value = mock_agent_instance
+
+        # Act
+        saved_products = products_save([product], session)
+
+        # Assert
+        assert len(saved_products) == 1
+
+        # Verify media functions were called correctly
+        assert mock_media_save.call_count == 1
+        assert mock_media_clean.call_count == 1
+
+        # Verify the correct product was passed to media functions
+        media_save_call_args = mock_media_save.call_args[0]
+        assert len(media_save_call_args) == 1
+        called_product = media_save_call_args[0]
+        assert called_product.id == product.id
+        assert called_product.media is not None
+        assert len(called_product.media) == 1
+
+        # Verify media item has URL initially (before processing)
+        media_item = called_product.media[0]
+        assert media_item.url is not None
+        assert str(media_item.url) == "http://example.com/test.jpg"
+
+        # Verify media_clean was called with the same product
+        media_clean_call_args = mock_media_clean.call_args[0]
+        assert len(media_clean_call_args) == 1
+        clean_product = media_clean_call_args[0]
+        assert clean_product.id == product.id
+
+        # Verify the saved product is returned
+        assert saved_products[0].id == product.id

@@ -5,13 +5,18 @@ description = "Add your description here"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [
+    "aioboto3>=15.1.0",
+    "anyio>=4.9.0",
+    "argon2-cffi>=25.1.0",
     "geoalchemy2>=0.18.0",
     "geojson-pydantic>=2.0.0",
+    "httpx>=0.28.1",
     "psycopg>=3.2.9",
     "pydantic-ai-slim[google]>=0.4.7",
     "pydantic>=2.11.7",
     "pynanoid>=0.1.1",
     "python-dotenv>=1.1.1",
+    "pyvips[binary]>=3.0.0",
     "shapely>=2.1.1",
     "sqlmodel>=0.0.24",
 ]

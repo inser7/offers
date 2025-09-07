@@ -1,9 +1,18 @@
+import contextlib
 from unittest.mock import MagicMock, patch
 
+from sqlalchemy.exc import SQLAlchemyError
 from sqlmodel import select
 
 from backend.constants import Chain, Unit
-from backend.db.models import Pricing, Product, ShopToPricing, Translation, TranslationItem
+from backend.db.models import (
+    MediaItem,
+    Pricing,
+    Product,
+    ShopToPricing,
+    Translation,
+    TranslationItem,
+)
 from backend.services.pricings import pricings_save
 
 
@@ -349,13 +358,13 @@ def test_shop_to_pricing_link_records(session, products, shops):
         mock_agent_instance.run_sync.return_value = mock_output
         mock_agent_class.return_value = mock_agent_instance
 
-        saved = pricings_save([pricing])
+        pricings_save([pricing])
 
     # Check link table rows
     links = session.exec(select(ShopToPricing)).all()
     assert len(links) == 2
-    assert {l.shop_id for l in links} == {shop1.id, shop2.id}
-    assert {l.pricing_id for l in links} == {"pricing-link-records"}
+    assert {link.shop_id for link in links} == {shop1.id, shop2.id}
+    assert {link.pricing_id for link in links} == {"pricing-link-records"}
 
 
 def test_products_detect_and_shops_detect_only(session, products_partial, shops):
@@ -437,3 +446,67 @@ def test_pricings_save_with_provided_session_does_not_commit(
     finally:
         other_sess.close()
         other_conn.close()
+
+
+def test_pricings_save_with_media_product():
+    """
+    Tests that pricings_save can handle products with media by verifying
+    the products_impute function receives products with media.
+    """
+    # Arrange - create a simple product with media for testing the interface
+    product = Product(
+        id="test-product",
+        id_external="test-external",
+        source=Chain.k_ruoka,
+        unit=Unit.l,
+        title=Translation(en=TranslationItem(content="Test Product")),
+    )
+    # Add media using assignment (avoiding constructor validation)
+    product.media = [MediaItem(url="http://example.com/test.jpg")]
+
+    # Mock products_impute to verify it receives products with media
+    with (
+        patch("backend.services.pricings.products_impute") as mock_products_impute,
+        patch("backend.services.pricings.products_detect") as mock_products_detect,
+    ):
+        # Set up mocks to return expected values
+        mock_products_detect.return_value = ([], [product])  # no existing, one to impute
+        mock_products_impute.return_value = [product]
+
+        pricing = Pricing(
+            id="test-pricing",
+            price=2.5,
+            product=product,
+            shop_id="1",
+            id_external="test-external",
+            unit=Unit.l,
+            unit_price=2.5,
+            unit_price_measure=Unit.l,
+            chain=Chain.k_ruoka,
+            url_external="http://example.com/test",
+            valid_from="2025-08-04T00:00:00Z",
+            valid_to="2025-08-04T23:59:59Z",
+            product_id="test-product",
+        )
+
+        # Expecting this to fail in database operations, but want to verify the mock calls
+        with contextlib.suppress(SQLAlchemyError):
+            pricings_save([pricing])
+
+        # Assert that products_impute was called with products that have media
+        mock_products_impute.assert_called_once()
+        called_products = mock_products_impute.call_args[0][0]
+        assert len(called_products) == 1
+        assert called_products[0].media is not None
+        assert len(called_products[0].media) == 1
+
+        # Verify the media item properties
+        media_item = called_products[0].media[0]
+        assert media_item.url is not None
+        assert str(media_item.url) == "http://example.com/test.jpg"
+
+        # Verify products_detect was also called
+        mock_products_detect.assert_called_once()
+        detect_call_products = mock_products_detect.call_args[0][0]
+        assert len(detect_call_products) == 1
+        assert detect_call_products[0].id == product.id

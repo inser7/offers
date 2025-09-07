@@ -1,3 +1,4 @@
+import asyncio
 import json
 from collections.abc import Sequence
 from functools import cache
@@ -12,6 +13,7 @@ from backend.db import Product, Translation
 from backend.db.connection import use_session
 from backend.db.models import Model, ProductBase, TranslationItem
 from backend.services.categories import categories_get, category_validate_id
+from backend.services.media import media_clean, media_save
 
 PRODUCT_FIELDS = {
     "approximate",
@@ -259,13 +261,34 @@ def products_save(
     products_imputed: list[Product] = []
     if products_to_impute:
         products_imputed = products_impute(products_to_impute)
-
         with use_session(session) as db:
             db.add_all(products_imputed)
+
+            media_products = [p for p in products_imputed if p.media]
+
+            if media_products:
+
+                async def handle_media():
+                    await asyncio.gather(*(media_save(p) for p in media_products))
+
+                asyncio.run(handle_media())
+
+            # Single commit/flush capturing media key mutations
             if session is None:
                 db.commit()
             else:
                 db.flush()
+
+        # Run media cleaning after commit/flush so DB state is durable
+        if products_imputed:
+            media_products = [p for p in products_imputed if p.media]
+
+            if media_products:
+
+                async def clean():
+                    await asyncio.gather(*(media_clean(p) for p in media_products))
+
+                asyncio.run(clean())
 
     return db_products + products_imputed
 
