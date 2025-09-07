@@ -8,9 +8,7 @@ def shop_get_key(shop: Shop):
     return (shop.brand, shop.id_external)
 
 
-def shops_save(
-    shops: list[Shop], session: Session | None = None, detect_only: bool = False
-) -> list[Shop]:
+def shops_save(shops: list[Shop], session: Session | None = None) -> list[Shop]:
     """Save shops, optionally using the provided Session.
 
     If `session` is None the function creates its own sessions
@@ -33,9 +31,6 @@ def shops_save(
                 )
             )
         ).all()
-
-        if detect_only:
-            return db_shops
 
         db_shop_keys = {shop_get_key(sh) for sh in db_shops}
         shops_to_save = [shop for key, shop in shops_by_key.items() if key not in db_shop_keys]

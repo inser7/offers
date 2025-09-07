@@ -3,46 +3,25 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from backend.constants import Chain, Unit
-from backend.db.models import MediaItem, Pricing, Product, Translation, TranslationItem
-from backend.services.pricings import pricings_save
-from backend.services.products import product_impute_get_model, products_merge, products_save
+from backend.db.models import Media, MediaItem, Product, Translation, TranslationItem
+from backend.services.products import (
+    _product_impute_get_model,
+    _products_impute,
+    _products_merge,
+    _products_partition,
+    products_save,
+    translation_merge,
+)
 
 
-def test_impute_new_product(session, products_partial, products_imputed):
-    """
-    Tests that a single new product is correctly imputed and saved.
-    """
-    product_to_impute = products_partial[1]
-    imputed_product_mock = products_imputed[1]
-
-    pricing_product = Product(
-        id=product_to_impute.id,
-        id_external=product_to_impute.id_external,
-        source=product_to_impute.source,
-        title=product_to_impute.title,
-        description=None,
-        category_id=None,
-        unit=product_to_impute.unit,
-        size=product_to_impute.size,
-    )
-    pricing = Pricing(
-        id="pricing-1",
-        price=1.5,
-        product=pricing_product,
-        shop_id="1",
-        id_external=product_to_impute.id_external,
-        unit=product_to_impute.unit,
-        unit_price=1.5,
-        unit_price_measure=Unit.kg,
-        chain=product_to_impute.source,
-        url_external="http://example.com",
-        valid_from="2025-08-04T00:00:00Z",
-        valid_to="2025-08-04T23:59:59Z",
-        product_id=product_to_impute.id,
-    )
+# Unit tests for product imputation logic
+def test_products_impute_calls_agent_with_correct_data(products_partial, products_imputed):
+    """Tests that _products_impute calls the AI agent with the correct product data."""
+    products_to_impute = products_partial[:2]  # First two products
+    expected_imputed = products_imputed[:2]  # Corresponding imputed products
 
     mock_output = MagicMock()
-    mock_output.products = [imputed_product_mock]
+    mock_output.products = expected_imputed
 
     with patch("backend.services.products.Agent") as mock_agent_class:
         mock_agent_instance = MagicMock()
@@ -50,400 +29,273 @@ def test_impute_new_product(session, products_partial, products_imputed):
         mock_agent_class.return_value = mock_agent_instance
 
         # Act
-        imputed_pricings = pricings_save([pricing])
+        result = _products_impute(products_to_impute)
 
         # Assert
         mock_agent_class.assert_called_once()
         mock_agent_instance.run_sync.assert_called_once()
 
-        assert len(imputed_pricings) == 1
-        imputed_product = imputed_pricings[0].product
+        # Check that the agent was called with product data
+        call_args = mock_agent_instance.run_sync.call_args[0][0]
+        assert "Product list:" in call_args
+        assert products_to_impute[0].id in call_args
+        assert products_to_impute[1].id in call_args
 
-        assert imputed_product.category_id == imputed_product_mock.category_id
-        assert imputed_product.title.fi.content == "Leipä"
-        assert imputed_product.title.fi.translated is None
-        assert imputed_product.title.en.content == "Bread"
-        assert imputed_product.title.en.translated is True
-        assert imputed_product.title.sv.content == "Bröd"
-        assert imputed_product.title.sv.translated is True
-        assert imputed_product.description is None
-        assert imputed_product.source == product_to_impute.source
-
-        db_product = session.get(Product, product_to_impute.id)
-
-        assert db_product is not None
-        assert db_product.category_id == imputed_product_mock.category_id
+        # Verify return
+        assert len(result) == 2
+        assert result[0].id == products_to_impute[0].id
+        assert result[1].id == products_to_impute[1].id
 
 
-def test_impute_existing_product(session, products):
-    """
-    Tests that if a product already exists in the database, it is used
-    and the AI agent is not called.
-    """
-    # Arrange
-    product = products[0]
-    session.add(product)
-    session.commit()
-
-    pricing_product = Product(
-        id_external=product.id_external,
-        source=product.source,
-        title=product.title,
-        unit=product.unit,
-    )
-
-    pricing = Pricing(
-        id="pricing-2",
-        price=5.0,
-        product=pricing_product,
-        shop_id="1",
-        id_external=product.id_external,
-        unit=product.unit,
-        unit_price=10.0,
-        unit_price_measure=Unit.l,
-        chain=product.source,
-        url_external="http://example.com",
-        valid_from="2025-08-04T00:00:00Z",
-        valid_to="2025-08-04T23:59:59Z",
-        product_id=product.id,
-    )
-
-    with patch("backend.services.products.Agent") as mock_agent_class:
-        # Act
-        imputed_pricings = pricings_save([pricing])
-
-        # Assert
-        mock_agent_class.assert_not_called()
-
-        assert len(imputed_pricings) == 1
-        final_product = imputed_pricings[0].product
-
-        assert final_product.id == product.id
-        assert final_product.description.en.content == product.description.en.content
-        assert final_product.category_id == product.category_id
-        assert pricing.product is final_product
+def test_products_impute_empty_list():
+    """Tests that _products_impute handles empty product list correctly."""
+    result = _products_impute([])
+    assert result == []
 
 
-def test_impute_mixed_new_and_existing(session, products, products_partial, products_imputed):
-    """
-    Tests the imputation process with a mix of new and existing products.
-    """
-    # Arrange
-    product = products[0]
-    session.add(product)
-    session.commit()
-
-    pricing1_product = Product(
-        id_external=product.id_external,
-        source=product.source,
-        unit=product.unit,
-        title=product.title,
-    )
-    pricing1 = Pricing(
-        id="p1",
-        price=2.0,
-        product=pricing1_product,
-        shop_id="1",
-        id_external=product.id_external,
-        unit=product.unit,
-        unit_price=2.0,
-        unit_price_measure=Unit.kg,
-        chain=product.source,
-        url_external="http://example.com",
-        valid_from="2025-08-04T00:00:00Z",
-        valid_to="2025-08-04T23:59:59Z",
-        product_id=product.id,
-    )
-
-    product_new = products_partial[1]
-    pricing2_product = Product(
-        id=product_new.id,
-        id_external=product_new.id_external,
-        source=product_new.source,
-        title=product_new.title,
-        unit=product_new.unit,
-    )
-    pricing2 = Pricing(
-        id="p2",
-        price=4.5,
-        product=pricing2_product,
-        shop_id="1",
-        id_external=product_new.id_external,
-        unit=product_new.unit,
-        unit_price=4.5,
-        unit_price_measure=Unit.pc,
-        chain=product_new.source,
-        url_external="http://example.com",
-        valid_from="2025-08-04T00:00:00Z",
-        valid_to="2025-08-04T23:59:59Z",
-        product_id=product_new.id,
-    )
-
-    mock_imputed_product = products_imputed[1]
-    mock_output = MagicMock()
-    mock_output.products = [mock_imputed_product]
-
-    with patch("backend.services.products.Agent") as mock_agent_class:
-        mock_agent_instance = MagicMock()
-        mock_agent_instance.run_sync.return_value = mock_output
-        mock_agent_class.return_value = mock_agent_instance
-
-        # Act
-        imputed_pricings = pricings_save([pricing1, pricing2])
-
-        # Assert
-        mock_agent_class.assert_called_once()
-        run_sync_call_args = mock_agent_instance.run_sync.call_args[0][0]
-        assert f'"id":"{product_new.id}"'.replace('"', '\\"') in run_sync_call_args
-        assert f'"id":"{product.id}"'.replace('"', '\\"') not in run_sync_call_args
-
-        assert len(imputed_pricings) == 2
-        p1_final = next(p for p in imputed_pricings if p.id == "p1")
-        p2_final = next(p for p in imputed_pricings if p.id == "p2")
-
-        assert p1_final.product.id == product.id
-        assert p1_final.product.title.en.content == "Milk"
-
-        assert p2_final.product.id == product_new.id
-        assert p2_final.product.category_id == "bakery-bread"
-        assert p2_final.product.title.fi.content == "Leipä"
-
-
-def test_impute_deduplicates_by_gtin_and_source_priority(
-    session, products_partial, products_imputed
-):
-    """
-    Tests that when multiple pricings point to the same new product
-    (by gtin), only the one from the highest priority source is
-    sent for imputation.
-    """
-    # Arrange
-    product_kruoka_base = products_partial[0]  # Milk from K-ruoka
-    product_tokmanni_base = products_partial[2]  # Coffee from Tokmanni
-    shared_gtin = "1112223334445"
-
-    # Product from a lower-priority source
-    product1 = Product(
-        id="product-tokmanni-milk",
-        id_external="ext-tokmanni-1",
-        source=Chain.tokmanni,  # Lower priority
-        title=Translation(en=TranslationItem(content="Tokmanni Milk")),
-        unit=product_tokmanni_base.unit,
-        gtin=shared_gtin,
-    )
-    pricing1 = Pricing(
-        id="pricing-tokmanni",
-        price=1.0,
-        product=product1,
-        shop_id="2",
-        id_external=product1.id_external,
-        unit=Unit.pc,
-        unit_price=1.0,
-        unit_price_measure=Unit.pc,
-        chain=product1.source,
-        url_external="http://example.com/tokmanni",
-        valid_from="2025-08-04T00:00:00Z",
-        valid_to="2025-08-04T23:59:59Z",
-        product_id=product1.id,
-    )
-
-    # Product from a higher-priority source with the same GTIN
-    product2 = Product(
-        id="product-kruoka-milk",
-        id_external="ext-kruoka-1",
-        source=Chain.k_ruoka,  # Higher priority
-        title=product_kruoka_base.title,
-        unit=product_kruoka_base.unit,
-        gtin=shared_gtin,
-    )
-    pricing2 = Pricing(
-        id="pricing-kruoka",
-        price=1.2,
-        product=product2,
-        shop_id="1",
-        id_external=product2.id_external,
-        unit=Unit.pc,
-        unit_price=1.2,
-        unit_price_measure=Unit.pc,
-        chain=product2.source,
-        url_external="http://example.com/kruoka",
-        valid_from="2025-08-04T00:00:00Z",
-        valid_to="2025-08-04T23:59:59Z",
-        product_id=product2.id,
-    )
-
-    # The imputed product should match the one from the higher-priority source
-    mock_imputed_product = products_imputed[0]
-    mock_imputed_product.id = product2.id  # Match the ID of the chosen product
-
-    mock_output = MagicMock()
-    mock_output.products = [mock_imputed_product]
-
-    with patch("backend.services.products.Agent") as mock_agent_class:
-        mock_agent_instance = MagicMock()
-        mock_agent_instance.run_sync.return_value = mock_output
-        mock_agent_class.return_value = mock_agent_instance
-
-        # Act
-        imputed_pricings = pricings_save([pricing1, pricing2])
-
-        # Assert
-        mock_agent_class.assert_called_once()
-        run_sync_call_args = mock_agent_instance.run_sync.call_args[0][0]
-
-        # Check that the product from the higher-priority source was sent
-        assert f'"id":"{product2.id}"'.replace('"', '\\"') in run_sync_call_args
-        assert f'"gtin":{shared_gtin}'.replace('"', '\\"') in run_sync_call_args
-        # Check that the product from the lower-priority source was NOT sent
-        assert f'"id":"{product1.id}"'.replace('"', '\\"') not in run_sync_call_args
-
-        assert len(imputed_pricings) == 2
-        final_product = imputed_pricings[0].product
-        assert imputed_pricings[1].product is final_product
-
-        assert final_product.id == product2.id
-        assert final_product.title.fi.content == mock_imputed_product.title.fi.content
-        assert final_product.source == Chain.k_ruoka
-
-
-def test_impute_treats_same_id_external_different_source_as_separate(
-    session, products_partial, products_imputed
-):
-    """
-    Tests that two new products with the same id_external but different
-    sources are treated as separate products and both are imputed.
-    """
-    # Arrange
-    product_kruoka_base = products_partial[0]
-    product_tokmanni_base = products_partial[2]
-    shared_external_id = "shared-ext-id-123"
-
-    # Product 1 from Tokmanni
-    product1 = Product(
-        id="product-tokmanni-item",
-        id_external=shared_external_id,
-        source=Chain.tokmanni,
-        title=product_tokmanni_base.title,
-        unit=product_tokmanni_base.unit,
-        gtin=None,  # Ensure no GTIN
-    )
-    pricing1 = Pricing(
-        id="pricing-tokmanni",
-        price=1.0,
-        product=product1,
-        shop_id="2",
-        id_external=shared_external_id,
-        unit=Unit.pc,
-        unit_price=1.0,
-        unit_price_measure=Unit.pc,
-        chain=product1.source,
-        url_external="http://example.com/tokmanni",
-        valid_from="2025-08-04T00:00:00Z",
-        valid_to="2025-08-04T23:59:59Z",
-        product_id=product1.id,
-    )
-
-    # Product 2 from K-ruoka
-    product2 = Product(
-        id="product-kruoka-item",
-        id_external=shared_external_id,
-        source=Chain.k_ruoka,
-        title=product_kruoka_base.title,
-        unit=product_kruoka_base.unit,
-        gtin=None,  # Ensure no GTIN
-    )
-    pricing2 = Pricing(
-        id="pricing-kruoka",
-        price=1.2,
-        product=product2,
-        shop_id="1",
-        id_external=shared_external_id,
-        unit=Unit.pc,
-        unit_price=1.2,
-        unit_price_measure=Unit.pc,
-        chain=product2.source,
-        url_external="http://example.com/kruoka",
-        valid_from="2025-08-04T00:00:00Z",
-        valid_to="2025-08-04T23:59:59Z",
-        product_id=product2.id,
-    )
-
-    # Mock imputed products for both
-    mock_imputed_product1 = products_imputed[2]
-    mock_imputed_product1.id = product1.id
-    mock_imputed_product2 = products_imputed[0]
-    mock_imputed_product2.id = product2.id
-
-    mock_output = MagicMock()
-    mock_output.products = [mock_imputed_product1, mock_imputed_product2]
-
-    with patch("backend.services.products.Agent") as mock_agent_class:
-        mock_agent_instance = MagicMock()
-        mock_agent_instance.run_sync.return_value = mock_output
-        mock_agent_class.return_value = mock_agent_instance
-
-        # Act
-        imputed_pricings = pricings_save([pricing1, pricing2])
-
-        # Assert
-        mock_agent_class.assert_called_once()
-        run_sync_call_args = mock_agent_instance.run_sync.call_args[0][0]
-
-        # Check that both products were sent for imputation
-        assert f'"id":"{product1.id}"'.replace('"', '\\"') in run_sync_call_args
-        assert f'"id":"{product2.id}"'.replace('"', '\\"') in run_sync_call_args
-
-        assert len(imputed_pricings) == 2
-        p1_final = next(p for p in imputed_pricings if p.id == "pricing-tokmanni")
-        p2_final = next(p for p in imputed_pricings if p.id == "pricing-kruoka")
-
-        assert p1_final.product.id == product1.id
-        assert p2_final.product.id == product2.id
-        assert p1_final.product.source == Chain.tokmanni
-        assert p2_final.product.source == Chain.k_ruoka
-
-
-def test_impute_no_new_products(session, products):
-    """
-    Tests that the AI agent is not called when all products already exist.
-    """
-    # Arrange
+def test_products_partition_separates_new_and_existing(session, products, products_partial):
+    """Tests that _products_partition correctly separates existing and new products."""
+    # Add one product to the database
     existing_product = products[0]
     session.add(existing_product)
     session.commit()
 
-    pricing_product = Product(
+    # Mix of existing and new products
+    test_products = [
+        # This should match the existing product by id_external + source
+        Product(
+            id="test-1",
+            id_external=existing_product.id_external,
+            source=existing_product.source,
+            title=Translation(en=TranslationItem(content="Test Product")),
+            unit=Unit.l,
+        ),
+        # This is a completely new product
+        products_partial[1],
+    ]
+
+    existing, to_impute = _products_partition(test_products, session)
+
+    # Should find the existing product
+    assert len(existing) == 1
+    assert existing[0].id == existing_product.id
+
+    # Should identify one product for imputation (the new one)
+    assert len(to_impute) == 1
+    assert to_impute[0].id == products_partial[1].id
+
+
+def test_products_partition_prioritizes_source_by_gtin(session, products_partial):
+    """Tests that _products_partition prioritizes higher-priority sources for GTIN conflicts."""
+    shared_gtin = "1234567890123"
+
+    # Two products with same GTIN but different sources
+    product_low_priority = Product(
+        id="low-priority",
+        id_external="ext-low",
+        source=Chain.tokmanni,  # Lower priority
+        title=Translation(en=TranslationItem(content="Low Priority")),
+        unit=Unit.l,
+        gtin=shared_gtin,
+    )
+
+    product_high_priority = Product(
+        id="high-priority",
+        id_external="ext-high",
+        source=Chain.k_ruoka,  # Higher priority
+        title=Translation(en=TranslationItem(content="High Priority")),
+        unit=Unit.l,
+        gtin=shared_gtin,
+    )
+
+    # Pass both products
+    test_products = [product_low_priority, product_high_priority]
+
+    existing, to_impute = _products_partition(test_products, session)
+
+    # No existing products in DB
+    assert len(existing) == 0
+
+    # Should only include the high-priority product for imputation
+    assert len(to_impute) == 1
+    assert to_impute[0].id == "high-priority"
+    assert to_impute[0].source == Chain.k_ruoka
+
+
+def test_products_partition_separate_sources_same_external_id(session):
+    """Tests that products with same external ID but different sources are treated separately."""
+    shared_external_id = "same-external-123"
+
+    product1 = Product(
+        id="prod-1",
+        id_external=shared_external_id,
+        source=Chain.k_ruoka,
+        title=Translation(en=TranslationItem(content="Product 1")),
+        unit=Unit.l,
+    )
+
+    product2 = Product(
+        id="prod-2",
+        id_external=shared_external_id,
+        source=Chain.tokmanni,  # Different source
+        title=Translation(en=TranslationItem(content="Product 2")),
+        unit=Unit.l,
+    )
+
+    test_products = [product1, product2]
+
+    existing, to_impute = _products_partition(test_products, session)
+
+    # No existing products in DB
+    assert len(existing) == 0
+
+    # Both should be included for imputation since they have different sources
+    assert len(to_impute) == 2
+    assert {p.id for p in to_impute} == {"prod-1", "prod-2"}
+
+
+@pytest.mark.parametrize(
+    "original_trans, imputed_trans, expected",
+    [
+        (
+            # Scenario: add new fi & sv translations, keep original en
+            Translation(en=TranslationItem(content="Milk")),
+            Translation(
+                en=TranslationItem(content="Milk"),  # unchanged
+                fi=TranslationItem(content="Maito", translated=True),
+                sv=TranslationItem(content="Mjölk", translated=True),
+            ),
+            {
+                "en": ("Milk", None),  # content, translated flag
+                "fi": ("Maito", True),
+                "sv": ("Mjölk", True),
+            },
+        ),
+        (
+            # Scenario: preserve existing fi & en, add new sv
+            Translation(
+                en=TranslationItem(content="Milk"),
+                fi=TranslationItem(content="Maito", translated=False),
+            ),
+            Translation(
+                en=TranslationItem(content="Changed Milk"),
+                fi=TranslationItem(content="Changed Maito", translated=True),
+                sv=TranslationItem(content="Mjölk", translated=True),
+            ),
+            {
+                "en": ("Milk", None),  # unchanged
+                "fi": ("Maito", False),  # unchanged, original flag
+                "sv": ("Mjölk", True),  # newly added
+            },
+        ),
+    ],
+)
+def test_translation_merge_variants(original_trans, imputed_trans, expected):
+    """Grouped tests: translation_merge adds new translations and preserves existing ones."""
+    original_product = Product(
+        id="test",
+        id_external="ext",
+        source=Chain.k_ruoka,
+        title=original_trans,
+        unit=Unit.l,
+    )
+    imputed_product = MagicMock()
+    imputed_product.title = imputed_trans
+
+    translation_merge(original_product, imputed_product, "title")
+
+    for lang, (exp_content, exp_translated) in expected.items():
+        item: TranslationItem | None = getattr(original_product.title, lang)
+        assert item is not None
+        assert item.content == exp_content
+        # Only assert translated flag if specified (None means we expect None)
+        assert item.translated is exp_translated
+
+
+def test_translation_merge_handles_none_field():
+    """Tests that translation_merge handles None fields correctly."""
+    original_product = Product(
+        id="test",
+        id_external="ext",
+        source=Chain.k_ruoka,
+        title=Translation(en=TranslationItem(content="Milk")),
+        description=None,  # None field
+        unit=Unit.l,
+    )
+
+    imputed_product = MagicMock()
+    imputed_product.description = Translation(
+        en=TranslationItem(content="New description", translated=True),
+    )
+
+    translation_merge(original_product, imputed_product, "description")
+
+    # Should remain None even if imputed has content
+    assert original_product.description is None
+
+
+def test_products_save_calls_imputation_for_new_products(
+    session, products_partial, products_imputed
+):
+    """Tests that products_save calls imputation for new products that need it."""
+    new_products = products_partial[:2]
+    expected_imputed = products_imputed[:2]
+
+    mock_output = MagicMock()
+    mock_output.products = expected_imputed
+
+    with patch("backend.services.products.Agent") as mock_agent_class:
+        mock_agent_instance = MagicMock()
+        mock_agent_instance.run_sync.return_value = mock_output
+        mock_agent_class.return_value = mock_agent_instance
+
+        # Act
+        result = products_save(new_products, session)
+
+        # Assert - imputation should be called
+        mock_agent_class.assert_called_once()
+
+        # Should return imputed products
+        assert len(result) == 2
+        assert result[0].id == new_products[0].id
+        assert result[1].id == new_products[1].id
+
+        # Should save to database
+        db_product1 = session.get(Product, new_products[0].id)
+        db_product2 = session.get(Product, new_products[1].id)
+        assert db_product1 is not None
+        assert db_product2 is not None
+
+
+def test_products_save_skips_imputation_for_existing_products(session, products):
+    """Tests that products_save skips imputation when all products already exist."""
+    existing_product = products[0]
+    session.add(existing_product)
+    session.commit()
+
+    # Create a product with same external ID and source (should match existing)
+    duplicate_product = Product(
+        id="duplicate",
         id_external=existing_product.id_external,
         source=existing_product.source,
-        title=existing_product.title,
+        title=Translation(en=TranslationItem(content="Duplicate")),
         unit=existing_product.unit,
-    )
-    pricing = Pricing(
-        id="p1",
-        price=1.0,
-        product=pricing_product,
-        shop_id="1",
-        id_external=existing_product.id_external,
-        unit=Unit.pc,
-        unit_price=1.0,
-        unit_price_measure=Unit.pc,
-        chain=existing_product.source,
-        url_external="http://example.com",
-        valid_from="2025-08-04T00:00:00Z",
-        valid_to="2025-08-04T23:59:59Z",
-        product_id=existing_product.id,
     )
 
     with patch("backend.services.products.Agent") as mock_agent_class:
         # Act
-        imputed_pricings = pricings_save([pricing])
+        result = products_save([duplicate_product], session)
 
-        # Assert
+        # Assert - no imputation should be called
         mock_agent_class.assert_not_called()
-        assert len(imputed_pricings) == 1
-        assert imputed_pricings[0].product.id == existing_product.id
+
+        # Should return the existing product
+        assert len(result) == 1
+        assert result[0].id == existing_product.id  # Should be the existing one, not duplicate
+        assert result[0].title.en.content == "Milk"  # Original content preserved
 
 
+# Unit tests for product merge logic
 def test_merge_products_adds_new_translations(
     products: list[Product],
     products_imputed: list[Product],
@@ -452,7 +304,7 @@ def test_merge_products_adds_new_translations(
     products_imputed = products_imputed
     products_imputed[0].title.fi.content = "Maito"  # New translation
 
-    merged = products_merge(products, products_imputed)
+    merged = _products_merge(products, products_imputed)
     product1 = next(p for p in merged if p.id == "1")
 
     assert product1.title.fi.content == "Maito"
@@ -476,60 +328,51 @@ def test_merge_products_description_none_is_kept(
         fi=TranslationItem(content="dummy"),
     )
 
-    merged = products_merge(products, products_imputed)
+    merged = _products_merge(products, products_imputed)
     product2 = next(p for p in merged if p.id == "2")
 
     assert product2.description is None
 
 
-def test_merge_products_enforces_translated_true(
-    products: list[Product],
-    products_imputed: list[Product],
+@pytest.mark.parametrize(
+    "mutate_imputed, expectations",
+    [
+        (
+            lambda imputed: imputed[0].title.fi.__setattr__("content", "Maito"),
+            {"fi.content": "Maito", "fi.translated": True, "en.content": "Milk"},
+        ),
+        (
+            lambda imputed: imputed[0].title.fi.__setattr__("translated", False),
+            {"fi.translated": True},  # should force to True
+        ),
+        (
+            lambda imputed: imputed[0].title.en.__setattr__("content", "Changed Milk"),
+            {"en.content": "Milk"},  # original preserved
+        ),
+    ],
+)
+def test_merge_products_translation_behaviour(
+    products, products_imputed, mutate_imputed, expectations
 ):
-    """Tests that the 'translated' flag is enforced to True for new translations."""
-    products_imputed = products_imputed
-    products_imputed[0].title.fi.translated = False
-
-    merged = products_merge(products, products_imputed)
+    """Grouped translation-related merge scenarios for products."""
+    mutate_imputed(products_imputed)
+    merged = _products_merge(products, products_imputed)
     product1 = next(p for p in merged if p.id == "1")
 
-    assert product1.title.fi.translated is True
+    # Helper to access nested keys like 'fi.content'
+    def get_val(obj, path):
+        cur = obj
+        for part in path.split("."):
+            cur = getattr(cur, part)
+        return cur
 
-
-def test_merge_products_keeps_original_translations(
-    products: list[Product],
-    products_imputed: list[Product],
-):
-    """Tests that existing translations are not overwritten by the LLM."""
-    products_imputed = products_imputed
-    products_imputed[0].title.en.content = "Changed Milk"
-
-    merged = products_merge(products, products_imputed)
-    product1 = next(p for p in merged if p.id == "1")
-
-    assert product1.title.en.content == "Milk"
-
-
-def test_merge_products_updates_category_id_if_none(
-    products: list[Product],
-    products_imputed: list[Product],
-):
-    """Tests that category_id is updated if it was originally None."""
-    merged = products_merge(products, products_imputed)
-    product2 = next(p for p in merged if p.id == "2")
-
-    assert product2.category_id == "bakery-bread"
-
-
-def test_merge_products_does_not_update_existing_category_id(
-    products: list[Product],
-    products_imputed: list[Product],
-):
+    for key, expected in expectations.items():
+        assert get_val(product1.title, key) == expected
     """Tests that an existing category_id is not overwritten."""
     products_imputed = products_imputed
     products_imputed[0].category_id = "bakery-bread"
 
-    merged = products_merge(products, products_imputed)
+    merged = _products_merge(products, products_imputed)
     product1 = next(p for p in merged if p.id == "1")
 
     assert product1.category_id == "dairy-eggs"
@@ -540,7 +383,7 @@ def test_merge_products_raises_error_for_unknown_id(
     products_imputed: list[Product],
 ):
     """Tests that a ValueError is raised for a product ID that doesn't exist."""
-    ProductOutputType = product_impute_get_model()
+    ProductOutputType = _product_impute_get_model()
     products_imputed = products_imputed
     products_imputed.append(
         ProductOutputType(
@@ -557,7 +400,7 @@ def test_merge_products_raises_error_for_unknown_id(
     )
 
     with pytest.raises(ValueError, match="Extra products in imputed data: {'4'}"):
-        products_merge(products, products_imputed)
+        _products_merge(products, products_imputed)
 
 
 def test_merge_products_raises_error_on_mismatched_ids(
@@ -568,7 +411,7 @@ def test_merge_products_raises_error_on_mismatched_ids(
     Tests that merge_products raises a ValueError if the product IDs
     in the original and imputed lists do not match.
     """
-    ProductOutputType = product_impute_get_model()
+    ProductOutputType = _product_impute_get_model()
     products_imputed = [
         products_imputed[0],
         ProductOutputType(
@@ -585,7 +428,7 @@ def test_merge_products_raises_error_on_mismatched_ids(
     ]
 
     with pytest.raises(ValueError) as excinfo:
-        products_merge(products, products_imputed)
+        _products_merge(products, products_imputed)
 
     error_str = str(excinfo.value)
     assert "Missing products in imputed data" in error_str
@@ -604,7 +447,7 @@ def test_merge_products_successful_merge_order_agnostic(
     products_imputed.sort(key=lambda p: p.id, reverse=True)
 
     assert [p.id for p in products_imputed] != ["1", "2", "3"]
-    merged = products_merge(products, products_imputed)
+    merged = _products_merge(products, products_imputed)
     assert {p.id for p in merged} == {"1", "2", "3"}
     assert next(p for p in merged if p.id == "1").category_id == "dairy-eggs"
     assert next(p for p in merged if p.id == "2").category_id == "bakery-bread"
@@ -617,7 +460,7 @@ def test_products_save_with_media_processing(session, products_partial, products
     """
     # Arrange - add media to an existing product
     product = products_partial[0]
-    product.media = [MediaItem(url="http://example.com/test.jpg")]
+    product.media = Media(items=[MediaItem(url="http://example.com/test.jpg")])
 
     imputed_product_mock = products_imputed[0]
     imputed_product_mock.id = product.id
@@ -628,7 +471,6 @@ def test_products_save_with_media_processing(session, products_partial, products
     with (
         patch("backend.services.products.Agent") as mock_agent_class,
         patch("backend.services.products.media_save", new_callable=AsyncMock) as mock_media_save,
-        patch("backend.services.products.media_clean", new_callable=AsyncMock) as mock_media_clean,
     ):
         mock_agent_instance = MagicMock()
         mock_agent_instance.run_sync.return_value = mock_output
@@ -637,31 +479,63 @@ def test_products_save_with_media_processing(session, products_partial, products
         # Act
         saved_products = products_save([product], session)
 
-        # Assert
-        assert len(saved_products) == 1
+    # Assert
+    assert len(saved_products) == 1
 
-        # Verify media functions were called correctly
-        assert mock_media_save.call_count == 1
-        assert mock_media_clean.call_count == 1
+    # Verify media functions were called correctly
+    assert mock_media_save.call_count == 1
 
-        # Verify the correct product was passed to media functions
-        media_save_call_args = mock_media_save.call_args[0]
-        assert len(media_save_call_args) == 1
-        called_product = media_save_call_args[0]
-        assert called_product.id == product.id
-        assert called_product.media is not None
-        assert len(called_product.media) == 1
+    # Verify the correct product was passed to media functions
+    media_save_call_args = mock_media_save.call_args[0]
+    assert len(media_save_call_args) == 1
+    called_products = media_save_call_args[0]
+    assert len(called_products) == 1
+    called_product = called_products[0]
+    assert called_product.id == product.id
+    assert called_product.media is not None
+    assert len(called_product.media.items) == 1
 
-        # Verify media item has URL initially (before processing)
-        media_item = called_product.media[0]
-        assert media_item.url is not None
-        assert str(media_item.url) == "http://example.com/test.jpg"
+    # Verify media item has URL initially (before processing)
+    media_item = called_product.media.items[0]
+    assert media_item.url is not None
+    assert str(media_item.url) == "http://example.com/test.jpg"
 
-        # Verify media_clean was called with the same product
-        media_clean_call_args = mock_media_clean.call_args[0]
-        assert len(media_clean_call_args) == 1
-        clean_product = media_clean_call_args[0]
-        assert clean_product.id == product.id
+    # Verify the saved product is returned
+    assert saved_products[0].id == product.id
 
-        # Verify the saved product is returned
-        assert saved_products[0].id == product.id
+
+def test_products_save_without_media(session, products_partial, products_imputed):
+    """
+    Tests that products_save works correctly for products without media.
+    """
+    # Arrange - product without media
+    product = products_partial[1]
+    assert product.media is None
+
+    imputed_product_mock = products_imputed[1]
+    imputed_product_mock.id = product.id
+
+    mock_output = MagicMock()
+    mock_output.products = [imputed_product_mock]
+
+    with patch("backend.services.products.Agent") as mock_agent_class:
+        mock_agent_instance = MagicMock()
+        mock_agent_instance.run_sync.return_value = mock_output
+        mock_agent_class.return_value = mock_agent_instance
+
+        # Act
+        saved_products = products_save([product], session)
+
+    # Assert
+    assert len(saved_products) == 1
+    saved_product = saved_products[0]
+
+    # Verify the product was imputed correctly
+    assert saved_product.id == product.id
+    assert saved_product.category_id == "bakery-bread"  # From imputed mock
+    assert saved_product.media is None  # Still no media
+
+    # Verify the product was saved to the database
+    db_product = session.get(Product, product.id)
+    assert db_product is not None
+    assert db_product.category_id == "bakery-bread"

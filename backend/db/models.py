@@ -107,6 +107,10 @@ class MediaItem(Model):
         return self
 
 
+class Media(Model):
+    items: Annotated[list[MediaItem], Field(min_length=1)]
+
+
 LocalizationItem = Annotated[str, Field(min_length=1)]
 
 
@@ -230,9 +234,12 @@ class ProductBase(SQLModel):
     ] = None
     title: Annotated[Translation, Field(sa_type=JSON(Translation))]
     description: Annotated[Translation | None, Field(sa_type=JSON(Translation))] = None
-    media: Annotated[list[MediaItem] | None, Field(sa_type=JSON(list[MediaItem]), min_items=1)] = (
-        None
-    )
+    media: Annotated[
+        Media | None,
+        Field(
+            sa_type=JSON(Media),
+        ),
+    ] = None
     source: Annotated[Chain, Field(sa_type=ChainEnum)]
     approximate: bool | None = None
     size: Annotated[Decimal | None, Field(decimal_places=2, gt=0)] = None

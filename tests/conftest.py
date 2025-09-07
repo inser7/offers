@@ -16,7 +16,7 @@ import backend
 from backend.constants import Brand, Chain, Unit
 from backend.db.connection import get_engine
 from backend.db.models import Category, Product, Shop, Translation, TranslationItem
-from backend.services.products import product_impute_get_model, products_merge
+from backend.services.products import _product_impute_get_model, _products_merge
 
 os.environ.update(
     {
@@ -148,7 +148,7 @@ def session(engine) -> Generator[Session, Any]:
 @pytest.fixture
 def products_imputed() -> list[Product]:
     """Provides a sample list of imputed products for testing."""
-    ProductOutputType = product_impute_get_model()
+    ProductOutputType = _product_impute_get_model()
     return [
         ProductOutputType(
             id="1",
@@ -236,7 +236,7 @@ def products(products_partial: list[Product], products_imputed: list[Product]) -
     """
     Provides a list of fully merged and imputed products.
     """
-    return products_merge(products_partial, products_imputed)
+    return _products_merge(products_partial, products_imputed)
 
 
 @pytest.fixture

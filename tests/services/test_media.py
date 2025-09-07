@@ -3,7 +3,7 @@ import time
 from unittest.mock import AsyncMock, MagicMock
 
 from backend.constants import Chain
-from backend.db.models import MediaItem
+from backend.db.models import Media, MediaItem
 from backend.services import media as media_module
 
 
@@ -19,7 +19,7 @@ def test_media_save_uploads_and_sets_key(monkeypatch, products_partial):
     # SQLModel's table-model init which strips `exclude` fields (like MediaItem.url).
     # Use a real Product fixture (from Chain.lidl) and attach a media URL to it
     product = products_partial[1]
-    product.media = [MediaItem(url="http://example.com/image.jpg")]
+    product.media = Media(items=[MediaItem(url="http://example.com/image.jpg")])
 
     # Wrap filename generation to measure duration
     original_generate = media_module._generate_filename
@@ -79,23 +79,23 @@ def test_media_save_uploads_and_sets_key(monkeypatch, products_partial):
     s3_mock.put_object.assert_awaited()
 
     # Verify media item has a key set
-    assert product.media[0].key is not None
-    assert product.media[0].key.endswith(".avif")
-    assert len(product.media[0].key) > 10  # Key should be substantial length
+    assert product.media.items[0].key is not None
+    assert product.media.items[0].key.endswith(".avif")
+    assert len(product.media.items[0].key) > 10  # Key should be substantial length
 
     # Verify the key contains expected path structure
-    assert "media/products/" in product.media[0].key
+    assert "media/products/" in product.media.items[0].key
     # Product has GTIN so path should contain "gtin" folder structure
     if product.gtin:
-        assert "gtin" in product.media[0].key
-        assert str(product.gtin) in product.media[0].key
+        assert "gtin" in product.media.items[0].key
+        assert str(product.gtin) in product.media.items[0].key
     else:
-        assert product.source.value in product.media[0].key  # Chain name should be in path
+        assert product.source.value in product.media.items[0].key  # Chain name should be in path
 
     # Verify S3 upload was called with correct parameters
     upload_call_args = s3_mock.put_object.call_args
     assert upload_call_args[1]["Bucket"] == "test-bucket"
-    assert upload_call_args[1]["Key"] == product.media[0].key
+    assert upload_call_args[1]["Key"] == product.media.items[0].key
     assert upload_call_args[1]["Body"] == b"avifbytes"
     assert upload_call_args[1]["ContentType"] == "image/avif"
 
@@ -117,7 +117,7 @@ def test_media_clean_deletes_unreferenced(monkeypatch, products_partial):
     keep_key = "media/products/lidl/p1/keep.avif"
     # Use a real Product fixture and attach the keep key
     product = products_partial[1]
-    product.media = [MediaItem(key=keep_key)]
+    product.media = Media(items=[MediaItem(key=keep_key)])
 
     # Prepare s3 mock to list a keep key and an extra key
     s3_mock = MagicMock()
