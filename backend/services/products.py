@@ -27,20 +27,24 @@ PRODUCT_FIELDS = {
     "unit",
 }
 
-PRODUCT_IMPUTE_SYSTEM_PROMPT_HEAD = [
-    "You are an AI product data analyst. Your task is to process a list of products and enrich their data.",  # NOQA: E501
-    "The input is a list of products, each with the following fields:",
-    "The 'title' and 'description' fields are objects where the key is the ISO 639-1 language code (en, fi, sv).",  # NOQA: E501
-    "For each product, you must perform the following actions:",
-    "1. For the 'title' and 'description' fields, translate them into all missing languages (en, fi, sv). For each new translation, create an object with the translated 'content' and set 'translated' to True. If the 'description' field is empty or contains no initial translations, it should remain empty.",  # NOQA: E501
-    "2. If 'category_id' is empty, assign the most relevant category ID from the provided list.",  # NOQA: E501
-    "Preserve the original order of products and all originally populated fields.",  # NOQA: E501
-]
+PRODUCT_IMPUTE_SYSTEM_PROMPT_HEAD = "\n".join(
+    (
+        "You are an AI product data analyst. Your task is to process a list of products and enrich their data.",  # NOQA: E501
+        "The input is a list of products, each with the following fields:",
+        "The 'title' and 'description' fields are objects where the key is the ISO 639-1 language code (en, fi, sv).",  # NOQA: E501
+        "For each product, you must perform the following actions:",
+        "1. For the 'title' and 'description' fields, translate them into all missing languages (en, fi, sv). For each new translation, create an object with the translated 'content' and set 'translated' to True. If the 'description' field is empty or contains no initial translations, it should remain empty.",  # NOQA: E501
+        "2. If 'category_id' is empty, assign the most relevant category ID from the provided list.",  # NOQA: E501
+        "Preserve the original order of products and all originally populated fields.",  # NOQA: E501
+    )
+)
 
-PRODUCT_IMPUTE_SYSTEM_PROMPT_EXAMPLES = [
-    'Example Input Product: {"id": "abc123", title": {"en": {"content": "Milk"}}, "description": {"en": {"content": "Fresh milk from Finland"}}, "category_id": null, ...}',  # NOQA: E501
-    'Example Output Product: {"id": "abc123", "title": {"en": {"content": "Milk"}, "fi": {"content": "Maito", "translated": true}, "sv": {"content": "Mjölk", "translated": true}}, "description": {"en": {"content": "Fresh milk from Finland"}, "fi": {"content": "Tuoretta maitoa Suomesta", "translated": true}, "sv": {"content": "Färsk mjölk från Finland", "translated": true}}, "category_id": "dairy-eggs", ...}',  # NOQA: E501
-]
+PRODUCT_IMPUTE_SYSTEM_PROMPT_EXAMPLES = "\n".join(
+    (
+        'Example Input Product: {"id": "abc123", title": {"en": {"content": "Milk"}}, "description": {"en": {"content": "Fresh milk from Finland"}}, "category_id": null, ...}',  # NOQA: E501
+        'Example Output Product: {"id": "abc123", "title": {"en": {"content": "Milk"}, "fi": {"content": "Maito", "translated": true}, "sv": {"content": "Mjölk", "translated": true}}, "description": {"en": {"content": "Fresh milk from Finland"}, "fi": {"content": "Tuoretta maitoa Suomesta", "translated": true}, "sv": {"content": "Färsk mjölk från Finland", "translated": true}}, "category_id": "dairy-eggs", ...}',  # NOQA: E501
+    )
+)
 
 PRODUCT_SOURCE_PRIORITY = {src: i for i, src in enumerate(SOURCE_PRIORITY)}
 
@@ -56,30 +60,35 @@ def _products_impute(products: list[Product]) -> list[Product]:
         category.id: category.title.model_dump_json() for category in categories_get()
     }
     products_prompt_data = [p.model_dump_json(include=PRODUCT_FIELDS) for p in products]
-    products_len = len(products)
 
     OutputModel = create_model(
         "OutputModel",
         products=Annotated[
             list[_product_impute_get_model()],
-            Field(min_length=products_len, max_length=products_len),
+            Field(),
         ],
     )
 
-    system_prompt = "\n".join(
-        PRODUCT_IMPUTE_SYSTEM_PROMPT_HEAD
-        + ["---", f"Available Categories: {categories_prompt_data}", "---"]
-        + PRODUCT_IMPUTE_SYSTEM_PROMPT_EXAMPLES
-    )
+    system_prompt = [
+        PRODUCT_IMPUTE_SYSTEM_PROMPT_HEAD,
+        "Available Categories:",
+        json.dumps(categories_prompt_data),
+        PRODUCT_IMPUTE_SYSTEM_PROMPT_EXAMPLES,
+    ]
 
     agent = Agent(
         "google-gla:gemini-2.5-flash-lite",
         output_type=OutputModel,
         system_prompt=system_prompt,
     )
-    result = agent.run_sync(f"Product list: {json.dumps(products_prompt_data)}")
+    result = agent.run_sync(
+        [
+            "Products:",
+            json.dumps(products_prompt_data),
+        ]
+    )
 
-    products_imputed = _products_merge(products, result.products)
+    products_imputed = _products_merge(products, result.output.products)
 
     return products_imputed
 

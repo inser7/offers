@@ -81,8 +81,11 @@ def create_test_pricing(
 
 def mock_agent_with_products(products: list[Product]):
     """Create a mock Agent that returns the given products."""
+    mock_output_inner = MagicMock()
+    mock_output_inner.products = products
+
     mock_output = MagicMock()
-    mock_output.products = products
+    mock_output.output = mock_output_inner
 
     mock_agent_instance = MagicMock()
     mock_agent_instance.run_sync.return_value = mock_output
@@ -93,15 +96,19 @@ def mock_agent_with_products(products: list[Product]):
     return patch("backend.services.products.Agent", mock_agent_class)
 
 
-def _extract_ids_from_agent_payload(payload: str) -> set[str]:
+def _extract_ids_from_agent_payload(payload: str | list) -> set[str]:
     """Extract product ids from the (possibly escaped) agent input string.
 
     Handles patterns like "id":"123" and escaped variants \"id\":\"123\".
     """
-    ids = set(re.findall(r'"id":"(.*?)"', payload))
+    # Agent payload may be a list of messages (as passed to run_sync),
+    # join into a single string for regex processing.
+    payload_str = "\n".join(map(str, payload)) if isinstance(payload, list) else payload
+
+    ids = set(re.findall(r'"id":"(.*?)"', payload_str))
     if not ids:
         # Attempt unescape of backslash-escaped quotes then re-run
-        unescaped = payload.replace('\\"', '"')
+        unescaped = payload_str.replace('\\"', '"')
         ids = set(re.findall(r'"id":"(.*?)"', unescaped))
     return ids
 
