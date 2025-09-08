@@ -28,6 +28,17 @@ For newly-created database add required extensions:
 CREATE EXTENSION postgis;
 ```
 
+#### Minio
+
+```
+docker run \
+  --name minio \
+  --publish 127.0.0.1:9000:9000 \
+	--publish 127.0.0.1:9001:9001 \
+	--volume $HOME/Workspace/volumes/minio:/data \
+  quay.io/minio/minio server /data --console-address ":9001"
+```
+
 #### Dependencies and variables
 
 Install `uv` if not installed:

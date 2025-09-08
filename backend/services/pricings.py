@@ -1,3 +1,5 @@
+import asyncio
+import logging
 from collections.abc import Sequence
 
 from sqlalchemy.orm import selectinload
@@ -5,11 +7,11 @@ from sqlmodel import Session, func, select
 
 from backend.db import Pricing
 from backend.db.connection import use_session
+from backend.services.media import media_clean
 from backend.services.products import (
     product_get_gtin_key,
     product_get_id_external_key,
-    products_detect,
-    products_impute,
+    products_save,
 )
 from backend.services.shops import shop_get_key, shops_save
 
@@ -17,54 +19,32 @@ from backend.services.shops import shop_get_key, shops_save
 def pricings_save(
     pricings: Sequence[Pricing], session: Session | None = None
 ) -> Sequence[Pricing]:
-    # Phase A: detect existing products and which need imputation
-    input_products = [p.product for p in pricings]
-    db_products, products_to_impute = products_detect(input_products, session=session)
+    if not pricings:
+        return []
 
-    products_by_gtin = {product_get_gtin_key(p): p for p in db_products if p.gtin}
-    products_by_id_external = {
-        product_get_id_external_key(p): p for p in db_products if p.id_external
-    }
+    products = [p.product for p in pricings]
 
-    # Phase B: run imputation outside DB/transaction
-    products_imputed = []
-    if products_to_impute:
-        products_imputed = products_impute(products_to_impute)
-
-    # Add imputed products to the maps (do not overwrite DB ones)
-    for p in products_imputed:
-        if p.gtin:
-            products_by_gtin.setdefault(p.gtin, p)
-        else:
-            products_by_id_external.setdefault(product_get_id_external_key(p), p)
-
-    # Attach product objects (DB or imputed) to pricings
-    for pricing in pricings:
-        if pricing.product.gtin:
-            pricing.product = products_by_gtin[product_get_gtin_key(pricing.product)]
-        else:
-            pricing.product = products_by_id_external[product_get_id_external_key(pricing.product)]
-
-    # Shops
-    shops = []
+    shops: list = []
     for pricing in pricings:
         if pricing.shops:
             shops.extend(pricing.shops)
 
-    if shops:
-        # detect existing shops without creating new ones
-        db_shops = shops_save(shops, session=session, detect_only=True)
-        db_shops_by_key = {shop_get_key(s): s for s in db_shops}
-        for pricing in pricings:
-            if pricing.shops:
-                pricing.shops = [db_shops_by_key.get(shop_get_key(s), s) for s in pricing.shops]
-
     with use_session(session) as db:
-        # persist imputed products first
-        if products_imputed:
-            db.add_all(products_imputed)
+        # Save / deduplicate / impute products within the same transaction.
+        products_saved = products_save(products, session=db)
 
-        # persist shops and replace shop instances on pricings with DB instances
+        products_by_gtin = {product_get_gtin_key(p): p for p in products_saved if p.gtin}
+        products_by_id_external = {
+            product_get_id_external_key(p): p for p in products_saved if p.id_external
+        }
+
+        for pricing in pricings:
+            product = pricing.product
+            if product.gtin:
+                pricing.product = products_by_gtin[product_get_gtin_key(product)]
+            else:
+                pricing.product = products_by_id_external[product_get_id_external_key(product)]
+
         if shops:
             saved_shops = shops_save(shops, session=db)
             saved_shops_by_key = {shop_get_key(s): s for s in saved_shops}
@@ -72,13 +52,25 @@ def pricings_save(
                 if pricing.shops:
                     pricing.shops = [saved_shops_by_key[shop_get_key(s)] for s in pricing.shops]
 
-        # persist pricings
         db.add_all(pricings)
 
         if session is None:
             db.commit()
         else:
             db.flush()
+
+        # After commit (or flush, though real commit only when session is None) clean media
+        # to remove stale objects.
+        if session is None:
+            # TODO: Should it be called on all products or only those with media?
+            products_with_media = [p for p in products_saved if p.media]
+            if products_with_media:
+                asyncio.run(media_clean(products_saved))
+        else:
+            logging.getLogger(__name__).warning(
+                "function called with external session: media cleanup not performed "
+                "automatically; call media_clean after committing."
+            )
 
         pricing_ids = [p.id for p in pricings]
         pricings = db.exec(
