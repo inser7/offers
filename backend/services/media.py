@@ -30,7 +30,9 @@ def _media_prefix(product: Product) -> PurePosixPath:
     return root / subpath
 
 
-def _media_generate_filename_and_transform(raw: bytes, url: str, product: Product) -> tuple[str, bytes]:
+def _media_generate_filename_and_transform(
+    raw: bytes, url: str, product: Product
+) -> tuple[str, bytes]:
     """CPU-bound work: pyvips decode+encode and secure filename derivation.
 
     Executed in a thread via asyncio.to_thread to avoid blocking loop.
@@ -75,9 +77,10 @@ async def media_save(products: Product | Sequence[Product]) -> None:
         if not product.media:
             return
 
-        async with httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client, aioboto3.client(
-            "s3"
-        ) as s3:
+        async with (
+            httpx.AsyncClient(timeout=10.0, follow_redirects=True) as client,
+            aioboto3.client("s3") as s3,
+        ):
             tasks: list[asyncio.Task] = []
 
             async def _pipeline(item):

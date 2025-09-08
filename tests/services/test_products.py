@@ -21,7 +21,9 @@ def test_products_impute_calls_agent_with_correct_data(products_partial, product
     expected_imputed = products_imputed[:2]  # Corresponding imputed products
 
     mock_output = MagicMock()
-    mock_output.products = expected_imputed
+    mock_output_inner = MagicMock()
+    mock_output_inner.products = expected_imputed
+    mock_output.output = mock_output_inner
 
     with patch("backend.services.products.Agent") as mock_agent_class:
         mock_agent_instance = MagicMock()
@@ -35,11 +37,17 @@ def test_products_impute_calls_agent_with_correct_data(products_partial, product
         mock_agent_class.assert_called_once()
         mock_agent_instance.run_sync.assert_called_once()
 
-        # Check that the agent was called with product data
+        # Check that the agent was called with product data. The agent is
+        # invoked with a list of messages, so coerce to string for assertions.
         call_args = mock_agent_instance.run_sync.call_args[0][0]
-        assert "Product list:" in call_args
-        assert products_to_impute[0].id in call_args
-        assert products_to_impute[1].id in call_args
+        if isinstance(call_args, list):
+            call_args_str = "\n".join(map(str, call_args))
+        else:
+            call_args_str = str(call_args)
+
+        assert "Product list:" in call_args_str
+        assert products_to_impute[0].id in call_args_str
+        assert products_to_impute[1].id in call_args_str
 
         # Verify return
         assert len(result) == 2
@@ -242,7 +250,9 @@ def test_products_save_calls_imputation_for_new_products(
     expected_imputed = products_imputed[:2]
 
     mock_output = MagicMock()
-    mock_output.products = expected_imputed
+    mock_output_inner = MagicMock()
+    mock_output_inner.products = expected_imputed
+    mock_output.output = mock_output_inner
 
     with patch("backend.services.products.Agent") as mock_agent_class:
         mock_agent_instance = MagicMock()
@@ -466,7 +476,9 @@ def test_products_save_with_media_processing(session, products_partial, products
     imputed_product_mock.id = product.id
 
     mock_output = MagicMock()
-    mock_output.products = [imputed_product_mock]
+    mock_output_inner = MagicMock()
+    mock_output_inner.products = [imputed_product_mock]
+    mock_output.output = mock_output_inner
 
     with (
         patch("backend.services.products.Agent") as mock_agent_class,
@@ -516,7 +528,9 @@ def test_products_save_without_media(session, products_partial, products_imputed
     imputed_product_mock.id = product.id
 
     mock_output = MagicMock()
-    mock_output.products = [imputed_product_mock]
+    mock_output_inner = MagicMock()
+    mock_output_inner.products = [imputed_product_mock]
+    mock_output.output = mock_output_inner
 
     with patch("backend.services.products.Agent") as mock_agent_class:
         mock_agent_instance = MagicMock()
