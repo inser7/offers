@@ -99,7 +99,7 @@ class SQLModel(Model, BaseSQLModel):
 class MediaItem(Model):
     buffer: Annotated[Any | None, Field(exclude=True)] = None
     key: Annotated[str | None, Field(min_length=6)] = None
-    url: Annotated[HttpUrl | None, Field(exclude=True)] = None
+    url: HttpUrl | None = None
 
     @model_validator(mode="after")
     def validate_model(self) -> Self:

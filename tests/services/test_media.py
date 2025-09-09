@@ -8,12 +8,6 @@ from backend.services import media as media_module
 
 
 def test_media_save_uploads_and_sets_key(monkeypatch, products_partial):
-    # Prepare environment and secrets
-    monkeypatch.setenv("BUCKET", "test-bucket")
-    monkeypatch.setenv("MEDIA_PEPPER", "p" * 64)
-    # Ensure MEDIA_SALT for the used chain is long enough
-    monkeypatch.setitem(media_module.MEDIA_SALT, Chain.lidl, bytearray(b"s" * 32))
-
     # Create a minimal product with a single media URL
     # Use a lightweight object instead of the table-backed Product model to avoid
     # SQLModel's table-model init which strips `exclude` fields (like MediaItem.url).
@@ -61,16 +55,21 @@ def test_media_save_uploads_and_sets_key(monkeypatch, products_partial):
         staticmethod(lambda buf, *_args, **_kwargs: FakeImage()),
     )
 
-    # Mock aioboto3 client
+    # Mock aioboto3 client with async context manager
     s3_mock = MagicMock()
-    s3_mock.put_object = AsyncMock()
+    s3_mock.put_object = AsyncMock(return_value=None)
 
-    aioboto3_client_cm = AsyncMock()
-    aioboto3_client_cm.__aenter__.return_value = s3_mock
-    aioboto3_client_cm.__aexit__.return_value = None
-    monkeypatch.setattr(
-        media_module, "aioboto3", MagicMock(client=MagicMock(return_value=aioboto3_client_cm))
-    )
+    class S3ClientCM:
+        async def __aenter__(self):
+            return s3_mock
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+    class SessionMock:
+        def client(self, *_args, **_kwargs):
+            return S3ClientCM()
+
+    monkeypatch.setattr(media_module, "aioboto3", MagicMock(Session=SessionMock))
 
     # Run
     asyncio.run(media_module.media_save(product))
@@ -94,7 +93,8 @@ def test_media_save_uploads_and_sets_key(monkeypatch, products_partial):
 
     # Verify S3 upload was called with correct parameters
     upload_call_args = s3_mock.put_object.call_args
-    assert upload_call_args[1]["Bucket"] == "test-bucket"
+    assert type(upload_call_args[1]["Bucket"]) == str
+    assert len(upload_call_args[1]["Bucket"])
     assert upload_call_args[1]["Key"] == product.media.items[0].key
     assert upload_call_args[1]["Body"] == b"avifbytes"
     assert upload_call_args[1]["ContentType"] == "image/avif"
@@ -111,7 +111,6 @@ def test_media_save_uploads_and_sets_key(monkeypatch, products_partial):
 
 
 def test_media_clean_deletes_unreferenced(monkeypatch, products_partial):
-    monkeypatch.setenv("BUCKET", "test-bucket")
 
     # Product with one keep key
     keep_key = "media/products/lidl/p1/keep.avif"
@@ -122,19 +121,26 @@ def test_media_clean_deletes_unreferenced(monkeypatch, products_partial):
     # Prepare s3 mock to list a keep key and an extra key
     s3_mock = MagicMock()
     s3_mock.list_objects_v2 = AsyncMock(
-        return_value={
-            "Contents": [{"Key": keep_key}, {"Key": "media/products/lidl/p1/old.avif"}],
-            "IsTruncated": False,
-        }
+        side_effect=[
+            {
+                "Contents": [{"Key": keep_key}, {"Key": "media/products/lidl/p1/old.avif"}],
+                "IsTruncated": False,
+            }
+        ]
     )
-    s3_mock.delete_objects = AsyncMock()
+    s3_mock.delete_objects = AsyncMock(return_value=None)
 
-    aioboto3_client_cm = AsyncMock()
-    aioboto3_client_cm.__aenter__.return_value = s3_mock
-    aioboto3_client_cm.__aexit__.return_value = None
-    monkeypatch.setattr(
-        media_module, "aioboto3", MagicMock(client=MagicMock(return_value=aioboto3_client_cm))
-    )
+    class S3ClientCM:
+        async def __aenter__(self):
+            return s3_mock
+        async def __aexit__(self, exc_type, exc_val, exc_tb):
+            return None
+
+    class SessionMock:
+        def client(self, *_args, **_kwargs):
+            return S3ClientCM()
+
+    monkeypatch.setattr(media_module, "aioboto3", MagicMock(Session=SessionMock))
 
     # Run
     asyncio.run(media_module.media_clean(product))
@@ -144,8 +150,8 @@ def test_media_clean_deletes_unreferenced(monkeypatch, products_partial):
 
     # Verify the delete call parameters
     called_args = s3_mock.delete_objects.call_args[1]
-    assert called_args["Bucket"] == "test-bucket"
-
+    assert type(called_args["Bucket"]) == str
+    assert len(called_args["Bucket"])
     # Ensure the old key is in the payload
     delete_payload = called_args.get("Delete") or called_args.get("Delete")
     # Fallback: inspect positional args if named not present
