@@ -45,7 +45,7 @@ def test_products_impute_calls_agent_with_correct_data(products_partial, product
         else:
             call_args_str = str(call_args)
 
-        assert "Product list:" in call_args_str
+        assert "Products:" in call_args_str
         assert products_to_impute[0].id in call_args_str
         assert products_to_impute[1].id in call_args_str
 

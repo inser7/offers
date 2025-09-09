@@ -61,13 +61,7 @@ def _products_impute(products: list[Product]) -> list[Product]:
     }
     products_prompt_data = [p.model_dump_json(include=PRODUCT_FIELDS) for p in products]
 
-    OutputModel = create_model(
-        "OutputModel",
-        products=Annotated[
-            list[_product_impute_get_model()],
-            Field(),
-        ],
-    )
+    OutputModel = create_model("OutputModel", products=list[_product_impute_get_model()])
 
     system_prompt = [
         PRODUCT_IMPUTE_SYSTEM_PROMPT_HEAD,

@@ -36,22 +36,11 @@ CITIES = [
 
 ENVIRONMENT = os.getenv("ENVIRONMENT")
 
-ENVIRONMENT_REMOTE = ENVIRONMENT in set(("development", "production"))
-
-# FYI: secrets.token_bytes(32).hex()
+# FYI: secrets.token_hex(32)
 MEDIA_SALT = {
-    Chain.k_ruoka: bytearray.fromhex(""),
-    Chain.lidl: bytearray.fromhex(""),
-}
-
-MEDIA_URL_TO_CHAIN = {
-    "https://public.keskofiles.com/f/k-ruoka/": Chain.k_ruoka,
-    "https://imgproxy-retcat.assets.schwarz/": Chain.lidl,
-}
-
-PRODUCT_ID_EXTERNAL_SALT = {
-    Chain.k_ruoka: bytearray.fromhex(""),
-    Chain.lidl: bytearray.fromhex(""),
+    Chain.k_ruoka: bytearray.fromhex(os.environ["MEDIA_SALT_K_RUOKA"]),
+    Chain.lidl: bytearray.fromhex(os.environ["MEDIA_SALT_LIDL"]),
+    Chain.tokmanni: bytearray.fromhex(os.environ["MEDIA_SALT_TOKMANNI"]),
 }
 
 # FYI: lower index has prio
