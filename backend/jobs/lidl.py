@@ -1,5 +1,4 @@
 import asyncio
-import contextlib
 import logging
 import re
 from datetime import datetime, timedelta
@@ -39,11 +38,9 @@ async def fetch_offers():
         await page.wait_for_selector("#onetrust-reject-all-handler", timeout=20000)
         await page.locator("#onetrust-reject-all-handler").click()
         # banner
-        with contextlib.suppress(PlaywrightTimeoutError):
-            await page.locator("#onetrust-banner-sdk").wait_for(state="hidden", timeout=15000)
+        await page.locator("#onetrust-banner-sdk").wait_for(state="hidden", timeout=15000)
         # dark overlay
-        with contextlib.suppress(PlaywrightTimeoutError):
-            await page.locator(".onetrust-pc-dark-filter").wait_for(state="hidden", timeout=15000)
+        await page.locator(".onetrust-pc-dark-filter").wait_for(state="hidden", timeout=15000)
 
         # 2) find the offers link and navigate to it explicitly via page.goto (no click)
         await page.wait_for_selector(
