@@ -6,7 +6,7 @@ This project is a Python backend using SQLModel (Pydantic + SQLAlchemy) for data
 
 - **Python**: The core language.
 - **Pydantic**: For data validation.
-- **Pydantic AI (slim)**: For AI-related features.
+- **Pydantic AI**: For AI-related features.
 - **SQLModel**: For ORM and data validation. It's built on top of Pydantic and SQLAlchemy.
 - **Alembic**: For database migrations.
 - **PostgreSQL**: The database.
@@ -26,6 +26,7 @@ This project is a Python backend using SQLModel (Pydantic + SQLAlchemy) for data
 
 - This project uses modern versions of its frameworks (e.g., Pydantic > 2.0). When writing code, prioritize using the latest features and APIs available. Do not write code for backward compatibility with older versions.
 - Prefer naming functions, methods and variables with the pattern `<entity>_<action>`, e.g., `products_save()`, `products_imputed`, etc.
+- Keep comments minimal: only add short, essential comments when intent isn't obvious; avoid redundant commentary.
 
 ## Developer Workflows
 
@@ -35,7 +36,6 @@ This project is a Python backend using SQLModel (Pydantic + SQLAlchemy) for data
     ```bash
     uv sync
     ```
-2.  Copy `.env.example` to `.env` and fill in the environment variables.
 
 ### Database Migrations
 
@@ -51,8 +51,12 @@ This project is a Python backend using SQLModel (Pydantic + SQLAlchemy) for data
     ```bash
     uv run poe downgrade
     ```
+- To format the project:
+    ```bash
+    uv run poe format
+    ```
 
 ### Tests
 
--   When asked to run tests, or when creating or modifying tests, you must use the available chat tools to run the test suite.
+-   When asked to run tests, or when creating or modifying tests, you must use the available agent tools to run the test suite.
 -   If asked to fix a failing test and no recent test results are available, run the tests first to understand the failure.

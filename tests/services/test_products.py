@@ -553,3 +553,78 @@ def test_products_save_without_media(session, products_partial, products_imputed
     db_product = session.get(Product, product.id)
     assert db_product is not None
     assert db_product.category_id == "bakery-bread"
+
+
+def test_products_impute_chunking_multiple_batches():
+    """Ensures _products_impute processes products in 30-sized chunks.
+
+    For 65 products we expect 3 run_sync calls (30 + 30 + 5) on a single Agent instance
+    and the merged output preserves ordering and assigns categories.
+    """
+    from backend.constants import Chain, Unit
+    from backend.db.models import Product, Translation, TranslationItem
+    from backend.services.products import _product_impute_get_model, _products_impute
+
+    total = 65
+    products = [
+        Product(
+            id=str(i),
+            id_external=str(i),
+            source=Chain.k_ruoka,
+            unit=Unit.pc,
+            title=Translation(en=TranslationItem(content=f"Item {i}")),
+            description=None,
+        )
+        for i in range(total)
+    ]
+
+    ProductOutputType = _product_impute_get_model()
+
+    # Side-effect to return chunk-specific imputed outputs
+    def make_run_sync_side_effect():
+        call_index = {"i": 0}
+
+        def _side_effect(prompt_msgs):  # prompt_msgs is ignored for constructing outputs
+            start = call_index["i"] * 30
+            end = min(start + 30, total)
+            call_index["i"] += 1
+            chunk_outputs = []
+            for j in range(start, end):
+                # Provide full translation entries to satisfy model validation
+                chunk_outputs.append(
+                    ProductOutputType(
+                        id=str(j),
+                        unit=Unit.pc,
+                        title=Translation(
+                            en=TranslationItem(content=f"Item {j}"),
+                            fi=TranslationItem(content=f"Tuote {j}", translated=True),
+                            sv=TranslationItem(content=f"Produkt {j}", translated=True),
+                        ),
+                        description=None,
+                        category_id="dairy-eggs",
+                    )
+                )
+            mock_resp = MagicMock()
+            mock_output_container = MagicMock()
+            mock_output_container.products = chunk_outputs
+            mock_resp.output = mock_output_container
+            return mock_resp
+
+        return _side_effect
+
+    with patch("backend.services.products.Agent") as mock_agent_class:
+        mock_agent_instance = MagicMock()
+        mock_agent_instance.run_sync.side_effect = make_run_sync_side_effect()
+        mock_agent_class.return_value = mock_agent_instance
+
+        result = _products_impute(products)
+
+    # Single agent instance
+    mock_agent_class.assert_called_once()
+    # 65 items => 3 chunks
+    assert mock_agent_instance.run_sync.call_count == 3
+
+    # Result is list of original Product objects mutated in-place
+    assert len(result) == total
+    assert [p.id for p in result] == [str(i) for i in range(total)]
+    assert all(p.category_id == "dairy-eggs" for p in result)
