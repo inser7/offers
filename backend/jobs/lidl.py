@@ -19,9 +19,67 @@ logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
 
-def parse_date(date_str, year):
+def parse_date(date_str: str, year: int) -> datetime:
+    """Parse a string like '8.9.' into a datetime with timezone."""
     day, month = date_str.rstrip(".").split(".")
     return datetime(year, int(month), int(day), tzinfo=TZ_HELSINKI)
+
+
+def extract_dates(date_text: str, year: int) -> tuple[datetime | None, datetime | None]:
+    """
+    Search for dates like '8.9.' or '10.9.' in a string.
+    Returns start_date, end_date (both datetime or None).
+    """
+    matches = re.findall(r"(\d{1,2}\.\d{1,2}\.?)", date_text)
+    if not matches:
+        logger.warning(f"Could not find dates in string: {date_text!r}")
+        return None, None
+
+    try:
+        start_date = parse_date(matches[0], year)
+        end_date = parse_date(matches[-1], year)
+        if end_date:
+            # End date is always set to the end of the day
+            end_date = end_date.replace(hour=23, minute=59, second=59, microsecond=999999)
+        return start_date, end_date
+    except Exception as e:
+        logger.warning(f"Error parsing date {date_text!r}: {e}")
+        return None, None
+
+
+async def get_offer_dates(offer_element, page) -> tuple[datetime, datetime]:
+    """
+    Get the offer dates for a product.
+    1) Try to get date from the product badge.
+    2) If no date or 'Myymälässä', get date from the currently active offer at the top of the page.
+    3) If still no date, use today + 6 days 23:59:59.
+    """
+    current_year = datetime.now().year
+
+    # 1) Try to get date from the product badge
+    badge = await offer_element.query_selector("span.ods-badge__label")
+    date_text = await badge.inner_text() if badge else None
+    start_date, end_date = extract_dates(date_text or "", current_year)
+    if start_date and end_date and "Myymälässä" not in (date_text or ""):
+        return start_date, end_date
+
+    # 2) If no date or 'Myymälässä', get date from the top active offer
+    try:
+        current_offer = await page.query_selector("a.ATheHeroStage__OfferAnchor--current")
+        if current_offer:
+            headline_span = await current_offer.query_selector("span.ATheHeroStage__OfferHeadlineText")
+            date_text = await headline_span.inner_text() if headline_span else None
+            start_date, end_date = extract_dates(date_text or "", current_year)
+            if start_date and end_date:
+                return start_date, end_date
+    except Exception as e:
+        logger.warning(f"Could not get date from the active offer: {e}")
+
+    # 3) If still no date, set today + 6 days
+    start_date = datetime.now(tz=TZ_HELSINKI)
+    end_date = start_date + timedelta(days=6)
+    end_date = end_date.replace(hour=23, minute=59, second=59, microsecond=999999)
+    return start_date, end_date
 
 
 async def fetch_offers():
@@ -42,39 +100,40 @@ async def fetch_offers():
         # dark overlay
         await page.locator(".onetrust-pc-dark-filter").wait_for(state="hidden", timeout=15000)
 
-        # 2) find the offers link and navigate to it explicitly via page.goto (no click)
-        await page.wait_for_selector(
-            'a.AHeroStageItems__Item--Wrapper[href*="lidl-plus-tarjoukset"]',
-            timeout=20000,
-        )
-        lidl_plus_link = page.locator(
-            'a.AHeroStageItems__Item--Wrapper[href*="lidl-plus-tarjoukset"]'
-        ).first
-        href = await lidl_plus_link.get_attribute("href")
-        if not href:
-            logger.error("Failed to get href for Lidl Plus-tarjoukset link")
-            return []
+        # Wait for all offer links on main page
+        await page.wait_for_selector("a.AHeroStageItems__Item--Wrapper", timeout=20000)
+        offer_link_elements = await page.query_selector_all("a.AHeroStageItems__Item--Wrapper")
 
-        target_url = urljoin(LIDL_URL, href)
-        logger.info(f"Navigating to offers page: {target_url}")
-        await page.goto(target_url, wait_until="load", timeout=30000)
+        # Collect all hrefs
+        offer_links = []
+        for el in offer_link_elements:
+            href = await el.get_attribute("href")
+            if href:
+                offer_links.append(urljoin(LIDL_URL, href))
 
-        # sometimes the active tab is applied via tabCode — make sure content is loaded
-        # 3) scroll ONLY now
-        await auto_scroll(page)
+        all_pricings = []
 
-        # 4) wait for product cards to appear
-        # first wait for them to be attached to the DOM...
-        await page.wait_for_selector("div.product-grid-box", state="attached", timeout=60000)
-        # ...and ensure there are at least some
-        await page.wait_for_function(
-            "(() => document.querySelectorAll('div.product-grid-box').length > 0)()",
-            timeout=60000,
-        )
+        for target_url in offer_links:
+            logger.info(f"Navigating to offer page: {target_url}")
+            await page.goto(target_url, wait_until="load", timeout=30000)
 
-        offers = await page.query_selector_all("div.product-grid-box")
-        logger.info(f"Found products: {len(offers)}")
-        return await parse_offers(offers)
+            # Auto scroll
+            await auto_scroll(page)
+
+            # Wait for product cards
+            await page.wait_for_selector("div.product-grid-box", state="attached", timeout=60000)
+            await page.wait_for_function(
+                "(() => document.querySelectorAll('div.product-grid-box').length > 0)()",
+                timeout=60000,
+            )
+
+            offers = await page.query_selector_all("div.product-grid-box")
+            logger.info(f"Found {len(offers)} products on this offer page")
+
+            pricings = await parse_offers(offers, page)
+            all_pricings.extend(pricings)
+
+        return all_pricings
 
 
 async def auto_scroll(page, step=400, delay=0.3, stable_rounds=3):
@@ -99,10 +158,9 @@ async def auto_scroll(page, step=400, delay=0.3, stable_rounds=3):
         last_height = new_height
 
 
-async def parse_offers(offers):
+async def parse_offers(offers, page):
     """Parse products and build Pricing objects"""
     pricings = []
-    current_year = datetime.now().year
 
     for offer in offers:
         # Get product title
@@ -130,22 +188,7 @@ async def parse_offers(offers):
             logger.warning(f"Image not found for {title_fi}")
 
         # Date
-        badge = await offer.query_selector("span.ods-badge__label")
-        date_text = await badge.inner_text() if badge else None
-        if date_text:
-            if " - " in date_text:
-                parts = date_text.split()
-                start_date = parse_date(parts[1], current_year)
-                end_date = parse_date(parts[3], current_year)
-            elif "alkaen" in date_text:
-                parts = date_text.split()
-                start_date = parse_date(parts[1], current_year)
-                end_date = start_date + timedelta(days=7)
-            else:
-                logger.warning(f"Unexpected date format: {date_text}")
-                start_date = end_date = None
-        else:
-            start_date = end_date = None
+        start_date, end_date = await get_offer_dates(offer, page)
 
         # Description
         description_el = await offer.query_selector("div.product-grid-box__desc")
@@ -255,13 +298,12 @@ async def parse_offers(offers):
 
 
 def main():
-    offers = asyncio.run(fetch_offers())  # run coroutine manually
+    offers = asyncio.run(fetch_offers())  # вручную запускаем корутину
     if offers:
         saved_pricings = pricings_save(offers)
-        logger.info(f"Saved {len(saved_pricings)} records")
+        logger.info(f"Сохранено {len(saved_pricings)} записей")
     else:
-        logger.info("No data to save")
-
-
+        logger.info("Нет данных для сохранения")
+        
 if __name__ == "__main__":
     main()
