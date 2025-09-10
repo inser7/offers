@@ -60,7 +60,7 @@ async def get_offer_dates(offer_element, page) -> tuple[datetime, datetime]:
     badge = await offer_element.query_selector("span.ods-badge__label")
     date_text = await badge.inner_text() if badge else None
     start_date, end_date = extract_dates(date_text or "", current_year)
-    if start_date and end_date and "Myymälässä" not in (date_text or ""):
+    if start_date and end_date:
         return start_date, end_date
 
     # 2) If no date or 'Myymälässä', get date from the top active offer
