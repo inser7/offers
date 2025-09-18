@@ -1,11 +1,13 @@
 import asyncio
 import json
+import os
 from collections.abc import Sequence
 from functools import cache
 from typing import Annotated
 
 from pydantic import AfterValidator, Field, create_model
 from pydantic_ai import Agent
+from pydantic_ai.models import ModelSettings
 from sqlmodel import Session, and_, or_, select
 
 from backend.constants import SOURCE_PRIORITY, Chain
@@ -27,7 +29,11 @@ PRODUCT_FIELDS = {
     "unit",
 }
 
-PRODUCT_IMPUTE_SYSTEM_PROMPT_HEAD = "\n".join(
+PRODUCT_SOURCE_PRIORITY = {src: i for i, src in enumerate(SOURCE_PRIORITY)}
+
+PRODUCTS_IMPUTE_CHUNK_SIZE = int(os.getenv("PRODUCTS_IMPUTE_CHUNK_SIZE", "30"))
+
+PRODUCTS_IMPUTE_SYSTEM_PROMPT_HEAD = "\n".join(
     (
         "You are an AI product data analyst. Your task is to process a list of products and enrich their data.",  # NOQA: E501
         "The input is a list of products, each with the following fields:",
@@ -39,14 +45,12 @@ PRODUCT_IMPUTE_SYSTEM_PROMPT_HEAD = "\n".join(
     )
 )
 
-PRODUCT_IMPUTE_SYSTEM_PROMPT_EXAMPLES = "\n".join(
+PRODUCTS_IMPUTE_SYSTEM_PROMPT_EXAMPLES = "\n".join(
     (
         'Example Input Product: {"id": "abc123", title": {"en": {"content": "Milk"}}, "description": {"en": {"content": "Fresh milk from Finland"}}, "category_id": null, ...}',  # NOQA: E501
         'Example Output Product: {"id": "abc123", "title": {"en": {"content": "Milk"}, "fi": {"content": "Maito", "translated": true}, "sv": {"content": "Mjölk", "translated": true}}, "description": {"en": {"content": "Fresh milk from Finland"}, "fi": {"content": "Tuoretta maitoa Suomesta", "translated": true}, "sv": {"content": "Färsk mjölk från Finland", "translated": true}}, "category_id": "dairy-eggs", ...}',  # NOQA: E501
     )
 )
-
-PRODUCT_SOURCE_PRIORITY = {src: i for i, src in enumerate(SOURCE_PRIORITY)}
 
 
 def _products_impute(products: list[Product]) -> list[Product]:
@@ -55,35 +59,40 @@ def _products_impute(products: list[Product]) -> list[Product]:
     """
     if not products:
         return []
-
+    # Prepare shared context once
     categories_prompt_data = {
         category.id: category.title.model_dump_json() for category in categories_get()
     }
-    products_prompt_data = [p.model_dump_json(include=PRODUCT_FIELDS) for p in products]
 
     OutputModel = create_model("OutputModel", products=list[_product_impute_get_model()])
 
     system_prompt = [
-        PRODUCT_IMPUTE_SYSTEM_PROMPT_HEAD,
+        PRODUCTS_IMPUTE_SYSTEM_PROMPT_HEAD,
         "Available Categories:",
         json.dumps(categories_prompt_data),
-        PRODUCT_IMPUTE_SYSTEM_PROMPT_EXAMPLES,
+        PRODUCTS_IMPUTE_SYSTEM_PROMPT_EXAMPLES,
     ]
 
     agent = Agent(
         "google-gla:gemini-2.5-flash-lite",
         output_type=OutputModel,
         system_prompt=system_prompt,
-    )
-    result = agent.run_sync(
-        [
-            "Products:",
-            json.dumps(products_prompt_data),
-        ]
+        model_settings=ModelSettings(max_tokens=65535),
     )
 
-    products_imputed = _products_merge(products, result.output.products)
+    imputed_chunks: list[Model] = []
+    for i in range(0, len(products), PRODUCTS_IMPUTE_CHUNK_SIZE):
+        chunk = products[i : i + PRODUCTS_IMPUTE_CHUNK_SIZE]
+        products_prompt_data = [p.model_dump_json(include=PRODUCT_FIELDS) for p in chunk]
+        result = agent.run_sync(
+            [
+                "Products:",
+                json.dumps(products_prompt_data),
+            ]
+        )
+        imputed_chunks.extend(result.output.products)
 
+    products_imputed = _products_merge(products, imputed_chunks)
     return products_imputed
 
 

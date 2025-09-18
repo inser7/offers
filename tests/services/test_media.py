@@ -2,7 +2,6 @@ import asyncio
 import time
 from unittest.mock import AsyncMock, MagicMock
 
-from backend.constants import Chain
 from backend.db.models import Media, MediaItem
 from backend.services import media as media_module
 
@@ -62,6 +61,7 @@ def test_media_save_uploads_and_sets_key(monkeypatch, products_partial):
     class S3ClientCM:
         async def __aenter__(self):
             return s3_mock
+
         async def __aexit__(self, exc_type, exc_val, exc_tb):
             return None
 
@@ -93,7 +93,7 @@ def test_media_save_uploads_and_sets_key(monkeypatch, products_partial):
 
     # Verify S3 upload was called with correct parameters
     upload_call_args = s3_mock.put_object.call_args
-    assert type(upload_call_args[1]["Bucket"]) == str
+    assert isinstance(upload_call_args[1]["Bucket"], str)
     assert len(upload_call_args[1]["Bucket"])
     assert upload_call_args[1]["Key"] == product.media.items[0].key
     assert upload_call_args[1]["Body"] == b"avifbytes"
@@ -111,7 +111,6 @@ def test_media_save_uploads_and_sets_key(monkeypatch, products_partial):
 
 
 def test_media_clean_deletes_unreferenced(monkeypatch, products_partial):
-
     # Product with one keep key
     keep_key = "media/products/lidl/p1/keep.avif"
     # Use a real Product fixture and attach the keep key
@@ -133,6 +132,7 @@ def test_media_clean_deletes_unreferenced(monkeypatch, products_partial):
     class S3ClientCM:
         async def __aenter__(self):
             return s3_mock
+
         async def __aexit__(self, exc_type, exc_val, exc_tb):
             return None
 
@@ -150,7 +150,7 @@ def test_media_clean_deletes_unreferenced(monkeypatch, products_partial):
 
     # Verify the delete call parameters
     called_args = s3_mock.delete_objects.call_args[1]
-    assert type(called_args["Bucket"]) == str
+    assert isinstance(called_args["Bucket"], str)
     assert len(called_args["Bucket"])
     # Ensure the old key is in the payload
     delete_payload = called_args.get("Delete") or called_args.get("Delete")
