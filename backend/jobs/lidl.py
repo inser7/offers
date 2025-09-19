@@ -18,12 +18,10 @@ TZ_HELSINKI = ZoneInfo("Europe/Helsinki")
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-
 def parse_date(date_str: str, year: int) -> datetime:
     """Parse a string like '8.9.' into a datetime with timezone."""
     day, month = date_str.rstrip(".").split(".")
     return datetime(year, int(month), int(day), tzinfo=TZ_HELSINKI)
-
 
 def extract_dates(date_text: str, year: int) -> tuple[datetime | None, datetime | None]:
     """
@@ -46,7 +44,6 @@ def extract_dates(date_text: str, year: int) -> tuple[datetime | None, datetime 
         logger.warning(f"Error parsing date {date_text!r}: {e}")
         return None, None
 
-
 async def get_offer_dates(offer_element, page) -> tuple[datetime, datetime]:
     """
     Get the offer dates for a product.
@@ -63,78 +60,77 @@ async def get_offer_dates(offer_element, page) -> tuple[datetime, datetime]:
     if start_date and end_date:
         return start_date, end_date
 
-    # 2) If no date or 'Myymälässä', get date from the top active offer
+    # 2) Try to get date from the legal text section
     try:
-        current_offer = await page.query_selector("a.ATheHeroStage__OfferAnchor--current")
-        if current_offer:
-            headline_span = await current_offer.query_selector("span.ATheHeroStage__OfferHeadlineText")
-            date_text = await headline_span.inner_text() if headline_span else None
+        legal_text = await page.query_selector("section.ATheLegalText strong")
+        if legal_text:
+            date_text = await legal_text.inner_text()
             start_date, end_date = extract_dates(date_text or "", current_year)
             if start_date and end_date:
                 return start_date, end_date
     except Exception as e:
-        logger.warning(f"Could not get date from the active offer: {e}")
+        logger.warning(f"Could not get date from the legal text section: {e}")
 
-    # 3) If still no date, set today + 6 days
+    # 3) If still no date, set to end of current week (Sunday)
     start_date = datetime.now(tz=TZ_HELSINKI)
-    end_date = start_date + timedelta(days=6)
+    # weekday(): Monday=0, Sunday=6
+    days_until_sunday = 6 - start_date.weekday()
+    end_date = start_date + timedelta(days=days_until_sunday)
     end_date = end_date.replace(hour=23, minute=59, second=59, microsecond=999999)
     return start_date, end_date
 
-
 async def fetch_offers():
     logger.info("Starting Lidl parser...")
-    browser = None
-
     async with async_playwright() as p:
         browser = await p.chromium.launch(headless=False)
         context = await browser.new_context(viewport={"width": 1920, "height": 1080})
         page = await context.new_page()
         await page.goto(LIDL_URL, wait_until="domcontentloaded")
 
-        # 1) accept cookies and wait until the banner is definitely gone
-        await page.wait_for_selector("#onetrust-reject-all-handler", timeout=20000)
-        await page.locator("#onetrust-reject-all-handler").click()
-        # banner
-        await page.locator("#onetrust-banner-sdk").wait_for(state="hidden", timeout=15000)
-        # dark overlay
-        await page.locator(".onetrust-pc-dark-filter").wait_for(state="hidden", timeout=15000)
-
-        # Wait for all offer links on main page
-        await page.wait_for_selector("a.AHeroStageItems__Item--Wrapper", timeout=20000)
-        offer_link_elements = await page.query_selector_all("a.AHeroStageItems__Item--Wrapper")
-
-        # Collect all hrefs
-        offer_links = []
-        for el in offer_link_elements:
-            href = await el.get_attribute("href")
-            if href:
-                offer_links.append(urljoin(LIDL_URL, href))
+        # Accept cookies
+        try:
+            await page.wait_for_selector("#onetrust-reject-all-handler", timeout=10000)
+            await page.locator("#onetrust-reject-all-handler").click()
+            await page.locator("#onetrust-banner-sdk").wait_for(state="hidden", timeout=10000)
+            await page.locator(".onetrust-pc-dark-filter").wait_for(state="hidden", timeout=10000)
+        except PlaywrightTimeoutError:
+            logger.info("Cookie banner not found or already dismissed")
 
         all_pricings = []
 
-        for target_url in offer_links:
+        # --- Collect all week panels ---
+        panels = await page.query_selector_all("div.ANewHeroStage__Body")
+        logger.info(f"Found {len(panels)} week panels")
+
+        # --- Collect offer links from all panels ---
+        all_links = []
+        for idx, panel in enumerate(panels):
+            offer_link_elements = await panel.query_selector_all("li.ux-masonry-grid__item a.ABaseContentTile__content")
+            links = [
+                urljoin(LIDL_URL, await el.get_attribute("href"))
+                for el in offer_link_elements
+                if await el.get_attribute("href")
+            ]
+            logger.info(f"Panel {idx}: found {len(links)} offers")
+            all_links.extend(links)
+
+        # --- Navigate and parse each offer page ---
+        for target_url in all_links:
             logger.info(f"Navigating to offer page: {target_url}")
             await page.goto(target_url, wait_until="load", timeout=30000)
-
-            # Auto scroll
             await auto_scroll(page)
-
-            # Wait for product cards
             await page.wait_for_selector("div.product-grid-box", state="attached", timeout=60000)
             await page.wait_for_function(
                 "(() => document.querySelectorAll('div.product-grid-box').length > 0)()",
                 timeout=60000,
             )
-
             offers = await page.query_selector_all("div.product-grid-box")
             logger.info(f"Found {len(offers)} products on this offer page")
-
             pricings = await parse_offers(offers, page)
             all_pricings.extend(pricings)
 
+        await browser.close()
         return all_pricings
-
 
 async def auto_scroll(page, step=400, delay=0.3, stable_rounds=3):
     """
