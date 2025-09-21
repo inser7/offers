@@ -108,7 +108,6 @@ async def fetch_offers():
                 await page.goto(target_url, wait_until="load", timeout=30000)
                 await auto_scroll(page)
 
-                # Проверяем, есть ли товары на странице
                 offers = await page.query_selector_all("div.product-grid-box")
                 if not offers:
                     logger.warning(f"No products found on {target_url}, skipping")
