@@ -2,6 +2,7 @@ import asyncio
 import logging
 import re
 import hashlib
+import os
 from datetime import datetime, timedelta
 from urllib.parse import urljoin
 from zoneinfo import ZoneInfo
@@ -75,10 +76,12 @@ def make_item_id(title: str, price: float, url: str) -> str:
 async def fetch_offers():
     logger.info("Starting Lidl parser...")
     async with async_playwright() as p:
-        browser = await p.chromium.launch(headless=False)
+        headless = os.getenv("PLAYWRIGHT_HEADLESS", "1") != "0"
+        launch_args = ["--no-sandbox", "--disable-dev-shm-usage"]
+        browser = await p.chromium.launch(headless=headless, args=launch_args)
         context = await browser.new_context(viewport={"width": 1920, "height": 1080})
         page = await context.new_page()
-        await page.goto(LIDL_URL, wait_until="domcontentloaded")
+        await safe_goto(page, LIDL_URL, wait="domcontentloaded", timeout=30000)
 
         # Accept cookies
         try:
@@ -95,17 +98,22 @@ async def fetch_offers():
         offer_link_elements = await page.query_selector_all(
             "div.ANewHeroStage__Body li.ux-masonry-grid__item a.ABaseContentTile__content"
         )
-        all_links = [
+        raw_links = [
             urljoin(LIDL_URL, await el.get_attribute("href"))
             for el in offer_link_elements
             if await el.get_attribute("href")
         ]
+        # Deduplicate while preserving order
+        all_links = list(dict.fromkeys(raw_links))
         logger.info(f"Found {len(all_links)} offer links in all panels")
 
         for target_url in all_links:
             logger.info(f"Navigating to offer page: {target_url}")
             try:
-                await page.goto(target_url, wait_until="load", timeout=30000)
+                ok = await safe_goto(page, target_url, wait="load", timeout=30000)
+                if not ok:
+                    logger.warning(f"Failed to load {target_url}, skipping")
+                    continue
                 await auto_scroll(page)
 
                 offers = await page.query_selector_all("div.product-grid-box")
@@ -120,10 +128,13 @@ async def fetch_offers():
                 logger.warning(f"Timeout while loading page {target_url}, skipping")
                 continue
             except Exception as e:
-                logger.error(f"Error parsing page {target_url}: {e}")
+                logger.exception(f"Error parsing page {target_url}: {e}")
                 continue
 
-        await browser.close()
+        try:
+            await browser.close()
+        except Exception:
+            logger.exception("Error closing browser")
         return all_pricings
 
 async def auto_scroll(page, step=400, delay=0.3, stable_rounds=3):
@@ -140,6 +151,23 @@ async def auto_scroll(page, step=400, delay=0.3, stable_rounds=3):
         else:
             same_height_count = 0
         last_height = new_height
+
+
+async def safe_goto(page, url: str, wait: str = "load", timeout: int = 30000, retries: int = 3) -> bool:
+    delay = 1
+    for attempt in range(1, retries + 1):
+        try:
+            await page.goto(url, wait_until=wait, timeout=timeout)
+            return True
+        except PlaywrightTimeoutError:
+            logger.warning(f"Timeout loading {url}, attempt {attempt}/{retries}")
+            if attempt == retries:
+                return False
+            await asyncio.sleep(delay)
+            delay *= 2
+        except Exception as e:
+            logger.exception(f"Error loading {url}: {e}")
+            return False
 
 
 async def parse_offers(offers, page, target_url: str):
@@ -162,7 +190,14 @@ async def parse_offers(offers, page, target_url: str):
         img = await offer.query_selector("img")
         img_url = None
         if img:
-            img_url = await img.get_attribute("src") or await img.get_attribute("data-src")
+            for attr in ("src", "data-src", "data-srcset", "srcset"):
+                val = await img.get_attribute(attr)
+                if not val:
+                    continue
+                if attr in ("srcset", "data-srcset"):
+                    val = val.split(",")[0].strip().split(" ")[0]
+                img_url = urljoin(LIDL_URL, val)
+                break
 
         start_date, end_date = await get_offer_dates(offer, page)
 

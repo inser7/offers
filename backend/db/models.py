@@ -209,6 +209,34 @@ class PricingBase(SQLModel):
 
 
 class Pricing(PricingBase, table=True):
+    """
+    Pricing model representing product pricing information with various discount constraints.
+
+    This SQLAlchemy ORM model stores pricing data for products, including original prices,
+    discounted prices, and percentage-based discounts with strict validation rules.
+
+    Attributes:
+        product (Product): Relationship to the Product model that this pricing is associated with.
+            Uses back_populates to maintain bidirectional relationship with Product.pricings.
+        
+        shops (list[Shop]): Many-to-many relationship with Shop model through ShopToPricing
+            junction table. Allows a pricing to be associated with multiple shops and vice versa.
+
+    Constraints:
+        discount_ge_0: Ensures discount value is non-negative (>= 0).
+        
+        discount_max_ge_0: Ensures maximum discount value is non-negative (>= 0).
+        
+        discount_lt_discount_max: Ensures discount is strictly less than discount_max,
+            maintaining logical constraint between discount and its maximum value.
+        
+        discount_percent_0_100: Ensures discount percentage is within valid range [0, 100].
+        
+        discount_percent_max_0_100: Ensures maximum discount percentage is within valid range [0, 100].
+        
+        price_le_price_original: Ensures final price does not exceed original price,
+            maintaining logical relationship between discounted and original pricing.
+    """
     __tablename__ = "pricings"
     __table_args__ = (
         CheckConstraint("discount >= 0", name="discount_ge_0"),
